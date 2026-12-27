@@ -1,0 +1,201 @@
+{
+  "slug": "event-driven-ddd",
+  "title": "Event-Driven DDD — Thiết kế hướng sự kiện từ mô hình đến production",
+  "created": "2026-10-07",
+  "phase": "done",
+  "outline_approved": true,
+  "output_language": "vi",
+  "chapters": [
+    {
+      "id": 0,
+      "file": "00-overview.md",
+      "status": "final",
+      "deps": []
+    },
+    {
+      "id": 1,
+      "file": "01-event-centric-thinking.md",
+      "status": "final",
+      "deps": []
+    },
+    {
+      "id": 2,
+      "file": "02-bounded-context-and-events.md",
+      "status": "final",
+      "deps": [
+        1
+      ]
+    },
+    {
+      "id": 3,
+      "file": "03-eventstorming-discovery.md",
+      "status": "final",
+      "deps": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 4,
+      "file": "04-aggregate-consistency-boundary.md",
+      "status": "final",
+      "deps": [
+        2,
+        3
+      ],
+      "forward_refs": [
+        10
+      ]
+    },
+    {
+      "id": 5,
+      "file": "05-domain-event-design.md",
+      "status": "final",
+      "deps": [
+        1,
+        4
+      ]
+    },
+    {
+      "id": 6,
+      "file": "06-integration-events-contracts.md",
+      "status": "final",
+      "deps": [
+        2,
+        5
+      ]
+    },
+    {
+      "id": 7,
+      "file": "07-reliable-publishing-outbox.md",
+      "status": "final",
+      "deps": [
+        5,
+        6
+      ],
+      "forward_refs": [
+        10
+      ]
+    },
+    {
+      "id": 8,
+      "file": "08-consumer-idempotency-ordering.md",
+      "status": "final",
+      "deps": [
+        7
+      ]
+    },
+    {
+      "id": 9,
+      "file": "09-saga-process-manager.md",
+      "status": "final",
+      "deps": [
+        4,
+        7,
+        8
+      ]
+    },
+    {
+      "id": 10,
+      "file": "10-event-sourcing.md",
+      "status": "final",
+      "deps": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": 11,
+      "file": "11-cqrs-read-models.md",
+      "status": "final",
+      "deps": [
+        5,
+        8,
+        10
+      ]
+    },
+    {
+      "id": 12,
+      "file": "12-stream-processing-domain.md",
+      "status": "final",
+      "deps": [
+        6,
+        8,
+        11
+      ]
+    },
+    {
+      "id": 13,
+      "file": "13-event-versioning.md",
+      "status": "final",
+      "deps": [
+        6,
+        10
+      ]
+    },
+    {
+      "id": 14,
+      "file": "14-testing-observability.md",
+      "status": "final",
+      "deps": [
+        5,
+        8,
+        9,
+        11
+      ]
+    },
+    {
+      "id": 15,
+      "file": "15-adoption-antipatterns.md",
+      "status": "final",
+      "deps": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "id": "C",
+      "file": "appendix-c-tooling-landscape.md",
+      "status": "final",
+      "deps": [
+        6,
+        7,
+        9,
+        10
+      ]
+    },
+    {
+      "id": "A",
+      "file": "appendix-a-glossary.md",
+      "status": "final",
+      "deps": []
+    },
+    {
+      "id": "B",
+      "file": "appendix-b-references.md",
+      "status": "final",
+      "deps": []
+    },
+    {
+      "id": "D",
+      "file": "appendix-d-maintenance.md",
+      "status": "final",
+      "deps": []
+    }
+  ],
+  "approved_on": "2026-10-08",
+  "approved_via": "user ran /doc-build after outline gate",
+  "finalized": "2026-10-09"
+}

@@ -1,0 +1,18 @@
+# MkDocs
+/site/
+/.cache/
+
+# Python
+.venv/
+__pycache__/
+
+# Bản nháp cá nhân, không publish
+/drafts/
+
+# IDE / OS / công cụ
+.vscode/
+.idea/
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
+desktop.ini

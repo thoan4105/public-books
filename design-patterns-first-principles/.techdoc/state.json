@@ -1,0 +1,214 @@
+{
+  "slug": "design-patterns-first-principles",
+  "output_language": "vi",
+  "phase": "done",
+  "gate_1_approved": true,
+  "chapters": [
+    {
+      "id": 0,
+      "file": "00-overview.md",
+      "status": "final",
+      "deps": []
+    },
+    {
+      "id": 1,
+      "file": "01-forces-and-indirection.md",
+      "status": "final",
+      "deps": []
+    },
+    {
+      "id": 2,
+      "file": "02-language-mechanisms.md",
+      "status": "final",
+      "deps": [
+        1
+      ]
+    },
+    {
+      "id": 3,
+      "file": "03-dependency-direction.md",
+      "status": "final",
+      "deps": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 4,
+      "file": "04-object-creation.md",
+      "status": "final",
+      "deps": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": 5,
+      "file": "05-varying-behavior.md",
+      "status": "final",
+      "deps": [
+        2
+      ]
+    },
+    {
+      "id": 6,
+      "file": "06-wrapping-behavior.md",
+      "status": "final",
+      "deps": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": 7,
+      "file": "07-boundaries-adapter-facade-bridge.md",
+      "status": "final",
+      "deps": [
+        2,
+        6
+      ]
+    },
+    {
+      "id": 8,
+      "file": "08-state-and-state-machines.md",
+      "status": "final",
+      "deps": [
+        2,
+        5
+      ]
+    },
+    {
+      "id": 9,
+      "file": "09-trees-composite-visitor.md",
+      "status": "final",
+      "deps": [
+        2
+      ]
+    },
+    {
+      "id": 10,
+      "file": "10-events-observer-mediator.md",
+      "status": "final",
+      "deps": [
+        3,
+        5
+      ]
+    },
+    {
+      "id": 11,
+      "file": "11-when-patterns-hurt.md",
+      "status": "final",
+      "deps": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "id": 12,
+      "file": "12-case-study.md",
+      "status": "final",
+      "deps": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ]
+    }
+  ],
+  "appendices": [
+    "appendix-a-glossary.md",
+    "appendix-b-references.md",
+    "appendix-c-gof-index.md",
+    "appendix-d-maintenance.md"
+  ],
+  "forward_refs": [
+    {
+      "from": 1,
+      "to": 10,
+      "promise": "Observer chuyển coupling qua kiểu thành coupling thời gian/thứ tự",
+      "kept": true
+    },
+    {
+      "from": 1,
+      "to": 11,
+      "promise": "inline interface không phục vụ trục thay đổi",
+      "kept": true
+    },
+    {
+      "from": 2,
+      "to": 9,
+      "promise": "Visitor giả lập double dispatch; expression problem đầy đủ",
+      "kept": true
+    },
+    {
+      "from": 2,
+      "to": 5,
+      "promise": "ranh giới lambda vs class Strategy",
+      "kept": true
+    },
+    {
+      "from": 2,
+      "to": 6,
+      "promise": "CGLIB không subclass được class final",
+      "kept": true
+    },
+    {
+      "from": 2,
+      "to": 7,
+      "promise": "Adapter bắt buộc trong Java do nominal typing",
+      "kept": true
+    },
+    {
+      "from": 3,
+      "to": 4,
+      "promise": "scope thay thế Singleton",
+      "kept": true
+    },
+    {
+      "from": 3,
+      "to": 6,
+      "promise": "container bọc bean bằng proxy",
+      "kept": true
+    },
+    {
+      "from": 3,
+      "to": 10,
+      "promise": "phát event để phá vòng phụ thuộc",
+      "kept": false,
+      "resolution": "rewritten in 3.6"
+    },
+    {
+      "from": 5,
+      "to": 8,
+      "promise": "Strategy vs State",
+      "kept": true
+    },
+    {
+      "from": 7,
+      "to": 11,
+      "promise": "gỡ god object",
+      "kept": true
+    },
+    {
+      "from": 10,
+      "to": 11,
+      "promise": "(ngầm) Mediator thành god object",
+      "kept": true
+    }
+  ]
+}

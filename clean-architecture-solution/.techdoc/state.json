@@ -1,0 +1,188 @@
+{
+  "slug": "clean-architecture-solution",
+  "title": "Clean Architecture: từ bản chất đến solution architecture",
+  "created": "2026-10-07",
+  "output_language": "vi",
+  "phase": "done",
+  "gate_1_approved": true,
+  "chapters": [
+    {
+      "id": 0,
+      "file": "00-overview.md",
+      "status": "final",
+      "deps": []
+    },
+    {
+      "id": 1,
+      "file": "01-what-architecture-optimizes.md",
+      "status": "final",
+      "deps": []
+    },
+    {
+      "id": 2,
+      "file": "02-dependency-rule.md",
+      "status": "final",
+      "deps": [
+        1
+      ]
+    },
+    {
+      "id": 3,
+      "file": "03-architecture-family.md",
+      "status": "final",
+      "deps": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 4,
+      "file": "04-use-cases.md",
+      "status": "final",
+      "deps": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": 5,
+      "file": "05-entities-domain-model.md",
+      "status": "final",
+      "deps": [
+        4
+      ]
+    },
+    {
+      "id": 6,
+      "file": "06-adapters-frameworks.md",
+      "status": "final",
+      "deps": [
+        2,
+        4,
+        5
+      ]
+    },
+    {
+      "id": 7,
+      "file": "07-crossing-boundaries.md",
+      "status": "final",
+      "deps": [
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "id": 8,
+      "file": "08-code-organization-enforcement.md",
+      "status": "final",
+      "deps": [
+        2,
+        6,
+        7
+      ]
+    },
+    {
+      "id": 9,
+      "file": "09-components-to-services.md",
+      "status": "final",
+      "deps": [
+        2,
+        8
+      ]
+    },
+    {
+      "id": 10,
+      "file": "10-bounded-context.md",
+      "status": "final",
+      "deps": [
+        5,
+        9
+      ]
+    },
+    {
+      "id": 11,
+      "file": "11-integration.md",
+      "status": "final",
+      "deps": [
+        9,
+        10
+      ]
+    },
+    {
+      "id": 12,
+      "file": "12-data-ownership.md",
+      "status": "final",
+      "deps": [
+        9,
+        10,
+        11
+      ]
+    },
+    {
+      "id": 13,
+      "file": "13-how-much-architecture.md",
+      "status": "final",
+      "deps": [
+        3,
+        8,
+        9
+      ]
+    },
+    {
+      "id": 14,
+      "file": "14-legacy-migration.md",
+      "status": "final",
+      "deps": [
+        2,
+        8,
+        9,
+        13
+      ]
+    },
+    {
+      "id": 15,
+      "file": "15-case-study.md",
+      "status": "final",
+      "deps": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ]
+    }
+  ],
+  "appendices": [
+    {
+      "id": "A",
+      "file": "appendix-a-glossary.md",
+      "status": "final"
+    },
+    {
+      "id": "B",
+      "file": "appendix-b-references.md",
+      "status": "final"
+    },
+    {
+      "id": "C",
+      "file": "appendix-c-rules-enforcement.md",
+      "status": "final"
+    },
+    {
+      "id": "D",
+      "file": "appendix-d-maintenance.md",
+      "status": "final"
+    }
+  ],
+  "forward_refs": []
+}
