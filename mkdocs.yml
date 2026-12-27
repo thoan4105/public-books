@@ -1,0 +1,248 @@
+site_name: Thư viện tài liệu kỹ thuật
+site_description: Tài liệu tiếng Việt về hệ thống backend, từ phần cứng đến kiến trúc phần mềm
+# Hai biến này do .github/workflows/deploy.yml truyền vào; chạy ở máy thì để trống
+site_url: !ENV [SITE_URL, ""]
+repo_url: !ENV [REPO_URL, ""]
+
+theme:
+  name: material
+  language: vi
+  icon:
+    logo: material/book-open-page-variant
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Chuyển sang nền tối
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Chuyển sang nền sáng
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.top
+    - navigation.footer
+    - navigation.prune
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+
+plugins:
+  - search:
+      lang: [vi, en]
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - sane_lists
+  - tables
+  - toc:
+      permalink: true
+      # Giữ dấu tiếng Việt trong anchor, khớp với cách GitHub sinh anchor
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tasklist:
+      custom_checkbox: true
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+nav:
+  - "Trang chủ": index.md
+  - "Nền tảng hệ thống":
+    - "Phần cứng, OS, I/O, mạng":
+      - "Giới thiệu": base-os/README.md
+      - "1. Thuật ngữ": base-os/01-thuat-ngu.md
+      - "2. Phần cứng": base-os/02-phan-cung.md
+      - "3. Hệ điều hành": base-os/03-he-dieu-hanh.md
+      - "4. I/O và storage": base-os/04-io.md
+      - "5. Networking": base-os/05-networking.md
+      - "6. Phương pháp đo": base-os/06-phuong-phap-do.md
+      - "7. Lab, lỗi production, câu hỏi và lộ trình": base-os/07-lab-va-on-tap.md
+    - "Database Internals":
+      - "Giới thiệu": database-internals/README.md
+      - "Tầng 0: Nền tảng":
+        - "Storage & IO reality": database-internals/00-nen-tang/00-01-storage-io-reality.md
+        - "Durability protocol": database-internals/00-nen-tang/00-02-durability-wal.md
+        - "Lý thuyết transaction & isolation": database-internals/00-nen-tang/00-03-transaction-theory.md
+        - "Từ SQL tới execution plan": database-internals/00-nen-tang/00-04-sql-to-plan.md
+      - "Tầng 1: Trục kiến trúc":
+        - "Process / thread & connection model": database-internals/01-truc-kien-truc/01-01-process-connection-model.md
+        - "Memory architecture": database-internals/01-truc-kien-truc/01-02-memory-architecture.md
+        - "Page/tuple layout và cấu trúc bảng": database-internals/01-truc-kien-truc/01-03-page-tuple-layout.md
+        - "MVCC và dọn version chết": database-internals/01-truc-kien-truc/01-04-mvcc.md
+        - "Locking & concurrency primitives": database-internals/01-truc-kien-truc/01-05-locking-concurrency.md
+        - "WAL / redo": database-internals/01-truc-kien-truc/01-06-wal-redo-recovery.md
+        - "Plan stability & kiến trúc parse": database-internals/01-truc-kien-truc/01-07-plan-stability.md
+      - "Tầng 2–6: Dàn ý":
+        - "2. Index internals": database-internals/02-index/README.md
+        - "3. Optimizer & statistics": database-internals/03-optimizer/README.md
+        - "4. Failure modes & observability": database-internals/04-van-hanh/README.md
+        - "5. Replication, HA, scale-out": database-internals/05-phan-tan/README.md
+        - "6. Application layer": database-internals/06-application/README.md
+      - "Ôn tập":
+        - "Câu hỏi phản biện": database-internals/99-on-tap/cau-hoi-phan-bien.md
+        - "Tiêu chí tự kiểm": database-internals/99-on-tap/tieu-chi-tu-kiem.md
+    - "Distributed Systems":
+      - "Giới thiệu": distributed-systems/README.md
+      - "1. Consistency Models": distributed-systems/01-consistency-models.md
+      - "2. Communication": distributed-systems/02-communication.md
+      - "3. Distributed Failure": distributed-systems/03-failure-modes.md
+      - "4. Idempotency": distributed-systems/04-idempotency.md
+      - "5. Distributed Lock": distributed-systems/05-distributed-lock.md
+      - "6. Leader Election": distributed-systems/06-leader-election.md
+      - "7. Quorum & Consensus": distributed-systems/07-quorum-consensus.md
+      - "8. CAP & PACELC": distributed-systems/08-cap-pacelc.md
+      - "9. Replication": distributed-systems/09-replication.md
+      - "10. Partitioning (Sharding)": distributed-systems/10-partitioning.md
+      - "11. Backpressure & Flow Control": distributed-systems/11-backpressure.md
+      - "12. Case study: payment timeout": distributed-systems/12-case-study-payment-timeout.md
+      - "13. Architect Playbook": distributed-systems/13-architect-playbook.md
+  - "Messaging và cache":
+    - "Kafka trong production":
+      - "Giới thiệu": kafka/README.md
+      - "0. Tổng quan và framework chẩn đoán": kafka/00-tong-quan-va-framework-chan-doan.md
+      - "1. Phân loại failure modes": kafka/01-phan-loai-failure-modes.md
+      - "2. Producer side": kafka/02-producer-side.md
+      - "3. Broker side": kafka/03-broker-side.md
+      - "4. Consumer side": kafka/04-consumer-side.md
+      - "5. Downstream và hạ tầng": kafka/05-downstream-va-ha-tang.md
+      - "6. Chiến lược xử lý message lỗi": kafka/06-chien-luoc-error-handling.md
+      - "7. Delivery semantics và idempotency": kafka/07-delivery-semantics-va-idempotency.md
+      - "8. Transactional Outbox và CDC": kafka/08-transactional-outbox-va-cdc.md
+      - "9. Rebalance protocol": kafka/09-rebalance-protocol.md
+      - "10. Observability và runbook": kafka/10-observability-va-runbook.md
+      - "11. Config reference cho production": kafka/11-config-reference-production.md
+      - "12. Câu hỏi Senior/Architect": kafka/12-cau-hoi-senior-architect.md
+      - "13. Roadmap": kafka/13-roadmap-tiep-theo.md
+    - "RabbitMQ chuyên sâu":
+      - "Giới thiệu": rabbitmq-deep-dive/README.md
+      - "0. Tổng quan": rabbitmq-deep-dive/00-overview.md
+      - "Phần I: Nền tảng":
+        - "1. RabbitMQ là loại broker gì": rabbitmq-deep-dive/01-broker-model.md
+        - "2. Mô hình định tuyến AMQP 0-9-1": rabbitmq-deep-dive/02-amqp-routing-model.md
+        - "3. Ba loại queue": rabbitmq-deep-dive/03-queue-types.md
+      - "Phần II: Độ tin cậy và vận hành":
+        - "4. Không mất message": rabbitmq-deep-dive/04-delivery-guarantees.md
+        - "5. Tiêu thụ message": rabbitmq-deep-dive/05-consumer-flow.md
+        - "6. Khi message không xử lý được": rabbitmq-deep-dive/06-failure-handling-dlx.md
+        - "7. Flow control & giới hạn tài nguyên": rabbitmq-deep-dive/07-flow-control-resources.md
+        - "8. Cluster, HA và đa trung tâm dữ liệu": rabbitmq-deep-dive/08-clustering-ha.md
+        - "9. Vận hành production": rabbitmq-deep-dive/09-operations.md
+      - "Phần III: Use case và so sánh":
+        - "10. Use case: task queue": rabbitmq-deep-dive/10-usecase-task-queue.md
+        - "11. Use case: định tuyến, fan-out": rabbitmq-deep-dive/11-usecase-routing-fanout.md
+        - "12. Use case: giao tiếp giữa service": rabbitmq-deep-dive/12-usecase-service-messaging.md
+        - "13. Use case: IoT, đa giao thức": rabbitmq-deep-dive/13-usecase-iot-multiprotocol.md
+        - "14. Use case: thứ tự, Streams": rabbitmq-deep-dive/14-usecase-ordering-streams.md
+        - "15. Khi nào KHÔNG dùng RabbitMQ": rabbitmq-deep-dive/15-decision-matrix.md
+      - "Phụ lục":
+        - "A. Thuật ngữ": rabbitmq-deep-dive/appendix-a-glossary.md
+        - "B. Nguồn tham khảo": rabbitmq-deep-dive/appendix-b-references.md
+        - "C. Bảng tra nhanh": rabbitmq-deep-dive/appendix-c-quick-reference.md
+        - "D. Ghi chú bảo trì": rabbitmq-deep-dive/appendix-d-maintenance.md
+    - "Redis":
+      - "Giới thiệu": redis/README.md
+      - "1. Mental model": redis/01-mental-model-kien-truc-noi-bo.md
+      - "2. Data structures & internals": redis/02-data-structures-internals.md
+      - "3. Memory, eviction và expiration": redis/03-memory-eviction-expiration.md
+      - "4. Persistence và ranh giới durability thật sự": redis/04-persistence-durability.md
+      - "5. Threading, latency và performance": redis/05-threading-latency-performance.md
+      - "6. Replication và mô hình nhất quán": redis/06-replication-consistency.md
+      - "7. HA: Sentinel và Cluster": redis/07-ha-sentinel-va-cluster.md
+      - "8. Caching patterns và các nghịch lý của cache": redis/08-caching-patterns.md
+      - "9. Distributed lock": redis/09-distributed-lock.md
+      - "10. Rate limiting và atomic counter": redis/10-rate-limiting-va-counter.md
+      - "11. Messaging": redis/11-messaging-pubsub-list-stream.md
+      - "12. Transaction, Lua và Function": redis/12-transaction-lua-function.md
+      - "13. Java client": redis/13-java-client-spring-data.md
+      - "14. Observability và vận hành": redis/14-observability-ops.md
+      - "15. 12 sự cố Redis kinh điển": redis/15-production-failure-modes.md
+      - "16. Quyết định kiến trúc": redis/16-architecture-decision.md
+      - "17. Câu hỏi phỏng vấn Senior / Architect": redis/17-interview-senior-architect.md
+  - "Thiết kế và kiến trúc":
+    - "Design Pattern từ bản chất":
+      - "Giới thiệu": design-patterns-first-principles/README.md
+      - "0. Tổng quan": design-patterns-first-principles/00-overview.md
+      - "1. Lực thiết kế và cái giá của indirection": design-patterns-first-principles/01-forces-and-indirection.md
+      - "2. Nguyên liệu ngôn ngữ": design-patterns-first-principles/02-language-mechanisms.md
+      - "3. Hướng phụ thuộc": design-patterns-first-principles/03-dependency-direction.md
+      - "4. Tạo object": design-patterns-first-principles/04-object-creation.md
+      - "5. Hành vi thay đổi được": design-patterns-first-principles/05-varying-behavior.md
+      - "6. Bọc thêm hành vi": design-patterns-first-principles/06-wrapping-behavior.md
+      - "7. Ranh giới": design-patterns-first-principles/07-boundaries-adapter-facade-bridge.md
+      - "8. Hành vi theo trạng thái": design-patterns-first-principles/08-state-and-state-machines.md
+      - "9. Cấu trúc cây": design-patterns-first-principles/09-trees-composite-visitor.md
+      - "10. Phản ứng với sự kiện": design-patterns-first-principles/10-events-observer-mediator.md
+      - "11. Khi pattern gây hại": design-patterns-first-principles/11-when-patterns-hurt.md
+      - "12. Case study": design-patterns-first-principles/12-case-study.md
+      - "Phụ lục":
+        - "A. Thuật ngữ": design-patterns-first-principles/appendix-a-glossary.md
+        - "B. Nguồn tham khảo": design-patterns-first-principles/appendix-b-references.md
+        - "C. Bảng tra 23 pattern GoF": design-patterns-first-principles/appendix-c-gof-index.md
+        - "D. Ghi chú bảo trì": design-patterns-first-principles/appendix-d-maintenance.md
+    - "Clean Architecture":
+      - "Giới thiệu": clean-architecture-solution/README.md
+      - "0. Tổng quan": clean-architecture-solution/00-overview.md
+      - "1. Kiến trúc tối ưu cho cái gì": clean-architecture-solution/01-what-architecture-optimizes.md
+      - "2. Dependency Rule từ cơ chế": clean-architecture-solution/02-dependency-rule.md
+      - "3. Hexagonal, Onion, Clean, BCE": clean-architecture-solution/03-architecture-family.md
+      - "4. Use case là đơn vị kiến trúc": clean-architecture-solution/04-use-cases.md
+      - "5. Entity và domain model": clean-architecture-solution/05-entities-domain-model.md
+      - "6. Adapter và framework là detail": clean-architecture-solution/06-adapters-frameworks.md
+      - "7. Xuyên boundary": clean-architecture-solution/07-crossing-boundaries.md
+      - "8. Tổ chức code, enforce và test": clean-architecture-solution/08-code-organization-enforcement.md
+      - "9. Từ component đến service": clean-architecture-solution/09-components-to-services.md
+      - "10. Tìm ranh giới": clean-architecture-solution/10-bounded-context.md
+      - "11. Tích hợp giữa các boundary": clean-architecture-solution/11-integration.md
+      - "12. Dữ liệu ở tầng hệ thống": clean-architecture-solution/12-data-ownership.md
+      - "13. Bao nhiêu kiến trúc là đủ": clean-architecture-solution/13-how-much-architecture.md
+      - "14. Migrate legacy về boundary rõ ràng": clean-architecture-solution/14-legacy-migration.md
+      - "15. Case study": clean-architecture-solution/15-case-study.md
+      - "Phụ lục":
+        - "A. Thuật ngữ": clean-architecture-solution/appendix-a-glossary.md
+        - "B. Nguồn tham khảo": clean-architecture-solution/appendix-b-references.md
+        - "C. Bảng tra quy tắc → cách enforce": clean-architecture-solution/appendix-c-rules-enforcement.md
+        - "D. Ghi chú bảo trì": clean-architecture-solution/appendix-d-maintenance.md
+    - "Event-Driven DDD":
+      - "Giới thiệu": event-driven-ddd/README.md
+      - "0. Tổng quan": event-driven-ddd/00-overview.md
+      - "1. Tư duy hướng sự kiện": event-driven-ddd/01-event-centric-thinking.md
+      - "2. Bounded Context, Context Map và sự kiện ở biên": event-driven-ddd/02-bounded-context-and-events.md
+      - "3. Khám phá domain bằng EventStorming và Event Modeling": event-driven-ddd/03-eventstorming-discovery.md
+      - "4. Aggregate và ranh giới nhất quán": event-driven-ddd/04-aggregate-consistency-boundary.md
+      - "5. Thiết kế Domain Event": event-driven-ddd/05-domain-event-design.md
+      - "6. Integration Event và hợp đồng giữa các context": event-driven-ddd/06-integration-events-contracts.md
+      - "7. Phát hành sự kiện tin cậy": event-driven-ddd/07-reliable-publishing-outbox.md
+      - "8. Phía consumer": event-driven-ddd/08-consumer-idempotency-ordering.md
+      - "9. Quy trình nghiệp vụ dài": event-driven-ddd/09-saga-process-manager.md
+      - "10. Event Sourcing": event-driven-ddd/10-event-sourcing.md
+      - "11. CQRS và Read Model": event-driven-ddd/11-cqrs-read-models.md
+      - "12. Stream processing gặp domain": event-driven-ddd/12-stream-processing-domain.md
+      - "13. Versioning và tiến hoá schema sự kiện": event-driven-ddd/13-event-versioning.md
+      - "14. Kiểm thử và quan sát hệ thống hướng sự kiện": event-driven-ddd/14-testing-observability.md
+      - "15. Áp dụng vào hệ thống thật": event-driven-ddd/15-adoption-antipatterns.md
+      - "Phụ lục":
+        - "A. Thuật ngữ": event-driven-ddd/appendix-a-glossary.md
+        - "B. Nguồn tham khảo": event-driven-ddd/appendix-b-references.md
+        - "C. Bản đồ công cụ trên JVM": event-driven-ddd/appendix-c-tooling-landscape.md
+        - "D. Ghi chú bảo trì": event-driven-ddd/appendix-d-maintenance.md
