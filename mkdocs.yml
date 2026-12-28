@@ -50,6 +50,7 @@ markdown_extensions:
       slugify: !!python/object/apply:pymdownx.slugs.slugify
         kwds:
           case: lower
+  - pymdownx.details
   - pymdownx.highlight
   - pymdownx.inlinehilite
   - pymdownx.superfences:
@@ -93,12 +94,28 @@ nav:
         - "Locking & concurrency primitives": database-internals/01-truc-kien-truc/01-05-locking-concurrency.md
         - "WAL / redo": database-internals/01-truc-kien-truc/01-06-wal-redo-recovery.md
         - "Plan stability & kiến trúc parse": database-internals/01-truc-kien-truc/01-07-plan-stability.md
-      - "Tầng 2–6: Dàn ý":
-        - "2. Index internals": database-internals/02-index/README.md
-        - "3. Optimizer & statistics": database-internals/03-optimizer/README.md
-        - "4. Failure modes & observability": database-internals/04-van-hanh/README.md
-        - "5. Replication, HA, scale-out": database-internals/05-phan-tan/README.md
-        - "6. Application layer": database-internals/06-application/README.md
+      - "Tầng 2: Index":
+        - "Tổng quan": database-internals/02-index/README.md
+        - "B-tree bên trong": database-internals/02-index/02-01-btree-ben-trong.md
+        - "Chọn index": database-internals/02-index/02-02-chon-index.md
+      - "Tầng 3: Optimizer":
+        - "Tổng quan": database-internals/03-optimizer/README.md
+        - "Thống kê và ước lượng": database-internals/03-optimizer/03-01-thong-ke-va-uoc-luong.md
+        - "Chi phí, LIMIT và join": database-internals/03-optimizer/03-02-chi-phi-limit-join.md
+      - "Tầng 4: Vận hành":
+        - "Tổng quan": database-internals/04-van-hanh/README.md
+        - "Chẩn đoán và cảnh báo": database-internals/04-van-hanh/04-01-chan-doan-va-canh-bao.md
+        - "Backup và khôi phục": database-internals/04-van-hanh/04-02-backup-va-khoi-phuc.md
+      - "Tầng 5: Replication, HA, sharding":
+        - "Tổng quan": database-internals/05-phan-tan/README.md
+        - "Replication và read replica": database-internals/05-phan-tan/05-01-replication-va-read-replica.md
+        - "Failover": database-internals/05-phan-tan/05-02-failover.md
+        - "Sharding": database-internals/05-phan-tan/05-03-sharding.md
+      - "Tầng 6: Ứng dụng":
+        - "Tổng quan": database-internals/06-application/README.md
+        - "JDBC và connection pool": database-internals/06-application/06-01-jdbc-va-pool.md
+        - "Spring và ORM": database-internals/06-application/06-02-spring-va-orm.md
+      - "Lab: tự gây lỗi": database-internals/07-lab.md
       - "Ôn tập":
         - "Câu hỏi phản biện": database-internals/99-on-tap/cau-hoi-phan-bien.md
         - "Tiêu chí tự kiểm": database-internals/99-on-tap/tieu-chi-tu-kiem.md

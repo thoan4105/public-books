@@ -28,6 +28,7 @@ Thiết kế schema cho bảng ghi 10k rows/s. Biện luận lựa chọn PK kh�
 - [ ] Vì sao Snapshot Isolation không chặn được write skew? (bằng cơ chế, không bằng ví dụ)
 - [ ] Vì sao under-estimate cardinality nguy hiểm hơn over-estimate?
 - [ ] `random_page_cost = 4` khiến optimizer né index scan — viết công thức chứng minh.
+- [ ] `REPEATABLE READ` của MySQL và PostgreSQL khác nhau thế nào khi hai bên cùng đọc rồi cùng ghi một dòng?
 
 ### Tầng 1
 - [ ] Vì sao PostgreSQL không resize `shared_buffers` online mà InnoDB thì được?
@@ -39,7 +40,7 @@ Thiết kế schema cho bảng ghi 10k rows/s. Biện luận lựa chọn PK kh�
 
 ### Tầng 2–3
 - [ ] Vì sao PostgreSQL không merge index page khi underflow?
-- [ ] Vì sao independence assumption luôn under-estimate với cột tương quan?
+- [ ] Giả định độc lập giữa hai cột cho ước lượng thiếu khi nào, và dư khi nào?
 - [ ] Tính điểm hoà vốn Nested Loop vs Hash Join.
 
 ### Tầng 4–6

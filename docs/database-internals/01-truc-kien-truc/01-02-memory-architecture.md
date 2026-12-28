@@ -2,6 +2,9 @@
 
 > Buffer pool tồn tại vì disk chậm hơn RAM 10⁴ lần ([`00-01`](../00-nen-tang/00-01-storage-io-reality.md)). Nhưng *cách* ba engine quản lý nó khác nhau ở một điểm nền tảng: **có bypass OS page cache hay không**. Mọi khác biệt về sizing đều bắt nguồn từ đó.
 
+!!! info "Phiên bản"
+    Đã rà lại theo tài liệu PostgreSQL 19 ngày 2026-12-28. PG18 thêm I/O bất đồng bộ; PG19 đổi cách cấu hình IO worker.
+
 ---
 
 ## 1. Khái niệm
@@ -36,6 +39,8 @@ Cái giá:
 
 Điểm (2) sinh ra `pg_prewarm` (nạp lại cache sau restart) và giải thích vì sao PostgreSQL thường có "cold period" sau restart dài hơn InnoDB.
 
+**Từ PG18: đọc bất đồng bộ.** `io_method` mặc định là `worker`: các tiến trình IO worker đọc trước thay cho backend, dùng cho seq scan, bitmap heap scan và VACUUM. `effective_io_concurrency` mặc định 16. PG19 thay `io_workers` bằng cặp `io_min_workers`/`io_max_workers` (mặc định 2 và 8), tự co giãn theo tải. Dữ liệu vẫn đi qua page cache của OS, nên phần double buffering ở trên không đổi.
+
 ### 2.2 Eviction — ba thuật toán, ba mối lo khác nhau
 
 **PostgreSQL: clock sweep**
@@ -53,6 +58,8 @@ Con trỏ "kim đồng hồ" quay vòng qua các buffer:
 Đây là xấp xỉ LRU với chi phí O(1) amortized và **không cần lock toàn cục** — mỗi bước chỉ chạm một buffer. Đánh đổi: kém chính xác hơn LRU, và trong trường hợp xấu (mọi buffer đều nóng) con trỏ phải quay nhiều vòng.
 
 **Ring buffer cho scan lớn**: PostgreSQL phát hiện Seq Scan trên bảng lớn hơn `shared_buffers/4` và dùng một ring 256KB thay vì cả buffer pool → **chống cache pollution**. Cơ chế này rất quan trọng và ít người biết: nó là lý do một `SELECT *` trên bảng 500GB không thổi bay toàn bộ cache.
+
+VACUUM cũng dùng ring riêng, cỡ `vacuum_buffer_usage_limit` (mặc định 2 MB). Tăng giá trị này giúp VACUUM nhanh hơn, đổi lại nó đẩy nhiều page nóng ra khỏi cache hơn.
 
 **InnoDB: LRU với midpoint insertion**
 
@@ -93,7 +100,7 @@ Buffer pool không phải tất cả. Ba vùng còn lại và ai chịu trách n
 
 **Khác biệt kiến trúc đáng chú ý**: Oracle quản lý PGA bằng một *target tổng* (`PGA_AGGREGATE_TARGET`) và tự phân bổ giữa các session. PostgreSQL cấp phát `work_mem` cho **từng operation** không có trần tổng — đây là lỗ hổng thiết kế thực sự và là nguyên nhân OOM phổ biến nhất.
 
-PostgreSQL 14+ có `hash_mem_multiplier` để hash operation được nhiều hơn sort, nhưng vẫn không có trần tổng. Cách phòng ngừa duy nhất là kỷ luật: `work_mem` toàn cục thấp + `SET LOCAL work_mem` cho query cần.
+`hash_mem_multiplier` (có từ PG13, mặc định 2.0 từ PG15) cho phép thao tác hash dùng gấp đôi `work_mem`. Khi tính trần bộ nhớ, nhớ nhân thêm hệ số này. Vẫn không có trần tổng. Cách phòng ngừa duy nhất là kỷ luật: `work_mem` toàn cục thấp + `SET LOCAL work_mem` cho query cần.
 
 ### 2.4 Vì sao InnoDB resize được online mà PostgreSQL thì không
 
@@ -193,7 +200,7 @@ SELECT * FROM v$pga_target_advice;
 Copy từ hướng dẫn MySQL. Kết quả: mỗi page hai bản, RAM hiệu dụng giảm, và OS thiếu memory cho page cache lẫn cho `work_mem` của các backend → swap hoặc OOM killer.
 
 **6.2 OOM do `work_mem`**
-`work_mem = 128MB`, 100 connection, query có 4 hash node → tiềm năng 51 GB. Máy 32GB. OOM killer chọn postmaster → cả cluster chết. Đây là kịch bản rất thường gặp và hoàn toàn phòng được.
+`work_mem = 128MB`, 100 connection, query có 4 hash node, `hash_mem_multiplier = 2` → tiềm năng 100 GB. Máy 32GB. OOM killer chỉ cần giết **một** backend là postmaster ngắt mọi kết nối còn lại và chạy recovery.
 
 **6.3 `pg_dump` làm chậm production**
 Ít gặp hơn nhờ ring buffer, nhưng vẫn xảy ra ở tầng **OS page cache** — kernel không có ring buffer, nên `pg_dump` thổi bay OS cache. Triệu chứng: sau backup, hit ratio giảm hàng giờ.
@@ -209,7 +216,31 @@ Hit ratio cao có thể do đọc lặp lại cùng page rất nhiều lần —
 
 ---
 
-## 7. Câu hỏi Senior/Architect
+## 7. Case production
+
+Chưa tìm được postmortem công khai nào phân tích đủ sâu một sự cố do cấu hình bộ nhớ của PostgreSQL, nên bài này không có case riêng. Thay vào đó, hai phép đo để bạn tự làm.
+
+**1. Có truy vấn nào tràn ra đĩa không?**
+
+```sql
+SELECT datname, temp_files, pg_size_pretty(temp_bytes) AS temp FROM pg_stat_database WHERE temp_files > 0;
+```
+
+Bật `log_temp_files = 0` trong một giờ cao điểm để biết đích danh câu nào. Sửa câu đó, hoặc `SET LOCAL work_mem` cho riêng nó.
+
+**2. Trần bộ nhớ lý thuyết của cấu hình hiện tại**
+
+```sql
+SELECT current_setting('max_connections')::int
+     * pg_size_bytes(current_setting('work_mem'))
+     * current_setting('hash_mem_multiplier')::numeric / 1024^3 AS gib_neu_moi_ket_noi_chay_1_hash;
+```
+
+Con số này là cho **một** hash node trên mỗi kết nối. Cộng `shared_buffers` vào rồi so với limit của container. Vượt xa thì hạ `max_connections` trước, vì đa số kết nối không cần thiết (xem [01-01](01-01-process-connection-model.md)).
+
+---
+
+## 8. Câu hỏi Senior/Architect
 
 1. Vì sao clock sweep tồn tại thay vì LRU thật? Đánh đổi cụ thể là gì và nó bảo vệ chống lại vấn đề nào của LRU?
 2. So sánh cách PostgreSQL (ring buffer) và InnoDB (midpoint insertion) chống scan pollution. Cách nào tổng quát hơn và vì sao?
@@ -218,3 +249,12 @@ Hit ratio cao có thể do đọc lặp lại cùng page rất nhiều lần —
 5. Máy 64GB, PostgreSQL, 40 connection, workload OLTP với vài report nặng. Đề xuất cấu hình memory đầy đủ và biện luận từng con số.
 6. `v$db_cache_advice` mô phỏng lợi ích của các kích thước cache khác nhau. Nó làm điều đó bằng cách nào mà không cần thực sự đổi kích thước?
 7. Hệ thống có buffer hit ratio 99.8% và p99 latency tăng gấp 3 sau khi thêm một index. Giải thích cơ chế có thể gây ra.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- PostgreSQL 19, [Resource Consumption](https://www.postgresql.org/docs/19/runtime-config-resource.html)
+- PostgreSQL, [Release Notes 18](https://www.postgresql.org/docs/18/release-18.html), [19](https://www.postgresql.org/docs/19/release-19.html)

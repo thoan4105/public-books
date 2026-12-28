@@ -2,6 +2,9 @@
 
 > Sự thật "IO theo page" ([`00-01`](../00-nen-tang/00-01-storage-io-reality.md)) biến việc xếp row vào page thành một quyết định kiến trúc thật sự. Đây cũng là nơi khác biệt lớn nhất giữa PostgreSQL và InnoDB: **heap vs clustered index**.
 
+!!! info "Phiên bản"
+    Đã rà lại theo tài liệu PostgreSQL 19 ngày 2026-12-28. Số đo căn chỉnh cột, UUID và HOT lấy từ lab trên PG 19.0. Từ PG19, TOAST nén bằng lz4 theo mặc định.
+
 ---
 
 ## 1. Khái niệm
@@ -72,7 +75,7 @@ t_hoff       (1)  offset tới dữ liệu
 PostgreSQL căn chỉnh mỗi cột theo kích thước tự nhiên của nó. Thứ tự khai báo cột ảnh hưởng kích thước bảng **thật sự**:
 
 ```sql
--- Tệ: 24 byte data
+-- Tệ: 32 byte dữ liệu cho 20 byte thông tin
 CREATE TABLE bad  (a smallint, b bigint, c smallint, d bigint);
 --  a(2) + pad(6) + b(8) + c(2) + pad(6) + d(8) = 32
 
@@ -89,13 +92,15 @@ SELECT pg_size_pretty(pg_relation_size('bad')),
        pg_size_pretty(pg_relation_size('good'));
 ```
 
-Quy tắc: **khai báo cột theo thứ tự kích thước giảm dần**, cột biến độ dài (`text`, `varchar`) và nullable đặt cuối. Trên bảng lớn, tiết kiệm 10–20% dung lượng là thường thấy — và dung lượng ở đây nghĩa là *ít page hơn* → *ít IO hơn*, không chỉ là tiết kiệm đĩa.
+Kết quả trên PG19: 57 MB so với 50 MB, tức nhỏ hơn 12%. Chênh lệch ít hơn tỷ lệ 32:20 vì mỗi dòng còn header 24 byte, và cả tuple được căn lên bội số của 8.
+
+Quy tắc: **khai báo cột theo thứ tự kích thước giảm dần**, cột biến độ dài (`text`, `varchar`) và nullable đặt cuối. Trên bảng lớn, lợi ích tùy số cột nhỏ nằm xen kẽ. Dung lượng ở đây nghĩa là *ít page hơn* → *ít IO hơn*, không chỉ là tiết kiệm đĩa.
 
 ### 2.3 TOAST — vì sao tồn tại và khi nào nó cắn
 
 Tuple không được vượt quá một page (8KB). Với giá trị lớn hơn ~2KB, PostgreSQL:
 
-1. Thử **nén** (pglz hoặc lz4 từ PG14).
+1. Thử **nén**. PG14 thêm lz4 bên cạnh pglz; PG19 dùng lz4 làm mặc định (`default_toast_compression`). Dữ liệu cũ giữ kiểu nén cũ cho tới khi được ghi lại.
 2. Nếu vẫn lớn, đẩy **out-of-line** vào bảng TOAST riêng, chia thành chunk ~2KB.
 3. Trong tuple chính chỉ để lại con trỏ 18 byte.
 
@@ -148,8 +153,8 @@ Insert rơi vào vị trí ngẫu nhiên trong B+Tree
    ↓
 Page split ở giữa (50/50) thay vì ở cuối (90/10 rightmost split tối ưu)
    ↓
-┌── Fill factor thực tế ~50-60% thay vì ~90%
-│      → bảng/index to gấp ~1.5×
+┌── Page index đầy khoảng 70% thay vì 90%
+│      → index to hơn
 │      → ít row/page → nhiều page phải đọc → buffer pool hiệu dụng giảm
 │
 ├── Mỗi split sửa 2-3 page
@@ -165,12 +170,22 @@ Page split ở giữa (50/50) thay vì ở cuối (90/10 rightmost split tối �
        → random write IO thay vì sequential
 ```
 
+**Đo thật** (PG19, chèn cùng số dòng, [lab `02-uuid.sql`](https://github.com/thoan4105/public-books/blob/main/labs/database/sql/02-uuid.sql)):
+
+| Kiểu khóa | WAL | Thời gian | Kích thước index | Độ đầy page lá |
+|---|---|---|---|---|
+| `bigint` | 227 MB | 2,2 s | 21 MB | 90% |
+| UUID v7 | 240 MB | 2,8 s | 30 MB | 90% |
+| UUID v4 | 295 MB | 4,4 s | 38 MB | 70,5% |
+
+Trong lab mọi thứ còn nằm trong RAM. Khi index lớn hơn `shared_buffers`, v4 còn phải đọc đĩa cho gần như mỗi lần chèn, và khoảng cách rộng ra.
+
 **Cách sửa, theo thứ tự ưu tiên:**
 
 | Giải pháp | Cơ chế | Lưu ý |
 |---|---|---|
 | `bigint` + sequence/identity | Tuần tự hoàn toàn | Tốt nhất nếu không cần sinh ID phía client; có thể lộ thông tin quy mô |
-| **UUID v7** | 48 bit timestamp ở đầu → gần như tuần tự | Chuẩn RFC 9562; giải pháp đúng cho hệ phân tán hiện nay |
+| **UUID v7** | 48 bit timestamp ở đầu → gần như tuần tự | Chuẩn RFC 9562; PG18+ có sẵn hàm `uuidv7()`; giải pháp đúng cho hệ phân tán hiện nay |
 | ULID / KSUID | Tương tự v7 | Ít chuẩn hoá hơn |
 | Snowflake ID | 64-bit, timestamp + node + seq | Cần điều phối node id |
 | UUID v4 nhưng lưu dạng `binary(16)` | Chỉ giảm dung lượng, **không** sửa vấn đề random insert | Nửa vời |
@@ -198,13 +213,24 @@ Index vẫn trỏ tới line pointer 1, không cần cập nhật. Chuỗi HOT c
 
 ```sql
 ALTER TABLE t SET (fillfactor = 80);
-VACUUM FULL t;   -- cần rewrite để áp dụng cho dữ liệu cũ
+-- Dữ liệu cũ phải được ghi lại mới theo fillfactor mới:
+REPACK (CONCURRENTLY) t;   -- PG19; bản cũ dùng pg_repack. VACUUM FULL chặn cả đọc lẫn ghi
 
 -- Đo tỉ lệ HOT
 SELECT relname, n_tup_upd, n_tup_hot_upd,
        round(100.0*n_tup_hot_upd/nullif(n_tup_upd,0), 1) AS hot_pct
 FROM   pg_stat_user_tables ORDER BY n_tup_upd DESC;
 ```
+Đo trên bảng 200.000 dòng, 4 index phụ, cập nhật 10% số dòng ([lab `03-hot.sql`](https://github.com/thoan4105/public-books/blob/main/labs/database/sql/03-hot.sql)):
+
+| Cột được sửa | `fillfactor` | Tỷ lệ HOT | WAL |
+|---|---|---|---|
+| Không có index | 100 | 0% | 50 MB |
+| Không có index | 85 | 100% | 22 MB |
+| **Có** index | 85 | 0% | 48 MB |
+
+Dòng cuối là điểm hay bị quên: chỉ cần một cột có index bị sửa thì `fillfactor` không cứu được gì. Trước khi index một cột như `updated_at` hoặc `status`, hãy nghĩ tới mọi `UPDATE` chạm vào nó.
+
 `hot_pct` < 50% trên bảng update-heavy là tín hiệu cần xem lại fillfactor hoặc số lượng index.
 
 ### 2.7 Oracle block — PCTFREE, row migration, row chaining
@@ -293,7 +319,7 @@ FROM   t GROUP BY 1 ORDER BY 2 DESC;   -- phân bố row theo block
 
 ## 5. Best practices
 
-- **Khai báo cột theo kích thước giảm dần** trong PostgreSQL. Chi phí bằng 0, lợi ích 10–20% dung lượng trên bảng lớn.
+- **Khai báo cột theo kích thước giảm dần** trong PostgreSQL. Chi phí bằng 0, lợi ích khoảng 12% trong ví dụ ở §2.2.
 - **PK hẹp và gần tuần tự.** UUID v7 nếu cần sinh phía client, `bigint identity` nếu không.
 - **`fillfactor` 70–85 cho bảng update-heavy** (PostgreSQL), `PCTFREE` tương ứng cho Oracle. Mặc định 100/10 giả định workload append-only.
 - Theo dõi `n_tup_hot_upd / n_tup_upd`. Tỉ lệ tụt là dấu hiệu sớm của bloat sắp tới.
@@ -318,14 +344,49 @@ Không còn chỗ HOT ngay từ đầu. Mọi UPDATE cập nhật mọi index. B
 PK `varchar(64)` với 6 secondary index → mỗi row tốn thêm ~400 byte chỉ cho việc trỏ ngược. Trên 100 triệu row là 40 GB.
 
 **6.5 `ALTER TABLE ... SET (fillfactor)` mà không rewrite**
-Chỉ áp dụng cho page mới. Dữ liệu cũ giữ nguyên. Cần `VACUUM FULL` hoặc `pg_repack` (không khoá) để có hiệu lực.
+Chỉ áp dụng cho page mới. Dữ liệu cũ giữ nguyên. Cần ghi lại bảng: `REPACK (CONCURRENTLY)` ở PG19, `pg_repack` ở bản cũ, hoặc `VACUUM FULL` nếu chấp nhận dừng cả đọc lẫn ghi. Hai cách đầu vẫn cần khóa `ACCESS EXCLUSIVE` trong thời gian ngắn, nên phải đặt `lock_timeout` hoặc tương đương.
 
 **6.6 Row migration trên Oracle không được phát hiện**
 Query "bỗng dưng chậm gấp đôi" sau vài tháng. `chain_cnt` tăng dần. Không có cảnh báo tự động; phải chủ động đo.
 
 ---
 
-## 7. Câu hỏi Senior/Architect
+## 7. Case production
+
+### Uber rời PostgreSQL, 2016: cái giá của index trỏ thẳng vào dòng
+
+!!! warning "Nguồn gián tiếp"
+    Không mở lại được bài gốc của Uber khi viết. Phần này dựa trên bài tường thuật của LWN, có trích cả lời Uber lẫn phản hồi từ cộng đồng PostgreSQL.
+
+**Bối cảnh.** Uber chạy một ứng dụng Python nguyên khối trên PostgreSQL. Trong đó có bảng nhiều index và bị cập nhật liên tục. Tháng 7/2016 họ công bố lý do chuyển sang Schemaless, một lớp sharding tự viết trên MySQL.
+
+**Triệu chứng.** Mỗi lần sửa một cột có index thì **mọi** index đều phải ghi thêm, và toàn bộ lượng ghi đó còn phải chuyển sang các replica.
+
+**Cơ chế.** Index của PostgreSQL trỏ thẳng tới vị trí vật lý. Bản ghi mới nằm ở vị trí mới, nên index nào cũng cần entry mới. Index phụ của InnoDB trỏ tới khóa chính, nên sửa một cột chỉ động tới index chứa cột đó.
+
+**Phản biện đáng đọc hơn cả bài gốc:**
+
+- Markus Winand chỉ ra bài của Uber không nhắc tới **HOT** (§2.6). HOT đã giải quyết đúng vấn đề này khi cột bị sửa không có index. Suy ra tải của Uber phải sửa ít nhất một cột có index.
+- Ông cũng nêu cái giá mà Uber bỏ qua: đọc qua index phụ của InnoDB phải tra thêm cây khóa chính (§2.4).
+- Phía PostgreSQL, Robert Haas thừa nhận đã gặp nhiều trường hợp kiểu này khiến hệ thống không theo kịp tải.
+
+**Áp vào hệ thống của bạn.**
+
+```sql
+SELECT s.relname, s.n_tup_upd,
+       round(100.0 * s.n_tup_hot_upd / nullif(s.n_tup_upd, 0), 1) AS hot_pct,
+       (SELECT count(*) FROM pg_index i WHERE i.indrelid = s.relid) AS so_index
+FROM   pg_stat_user_tables s WHERE s.n_tup_upd > 10000
+ORDER  BY s.n_tup_upd * (1 - coalesce(s.n_tup_hot_upd, 0)::numeric / s.n_tup_upd) DESC LIMIT 10;
+```
+
+Bảng đứng đầu có `hot_pct` thấp và nhiều index là "bảng Uber" của bạn. Thử theo thứ tự: bỏ index không dùng, bỏ cột hay đổi ra khỏi index, tách cột hay đổi sang bảng riêng, rồi mới hạ `fillfactor`. Đổi database là phương án cuối.
+
+**Giới hạn.** Chuyện của năm 2016, PostgreSQL 9.2. Bài học về cơ chế còn nguyên, còn kết luận "nên chọn MySQL" thì không suy ra được từ đây.
+
+---
+
+## 8. Câu hỏi Senior/Architect
 
 1. Vì sao index của PostgreSQL trỏ vào `ctid` còn của InnoDB trỏ vào PK? Mỗi lựa chọn tối ưu cho thao tác nào và trả giá ở đâu?
 2. Truy đầy đủ chuỗi nhân quả từ "UUID v4 làm PK" tới "replication lag tăng". Chỉ ra ở mỗi bước cái gì được khuếch đại và bao nhiêu lần.
@@ -334,3 +395,12 @@ Query "bỗng dưng chậm gấp đôi" sau vài tháng. `chain_cnt` tăng dần
 5. So sánh chi phí UPDATE một cột không có index trên bảng 10 index: PostgreSQL (có/không HOT), InnoDB, Oracle. Đơn vị: số page bị sửa, số log record sinh ra.
 6. PK tuần tự tránh được page split nhưng tạo hot page. Ở quy mô nào thì đánh đổi này đảo chiều, và các engine giải quyết thế nào?
 7. Một bảng có `pgstattuple` báo `free_percent = 45%` sau khi VACUUM. Đây là bình thường hay có vấn đề? Cần thông tin gì nữa để kết luận?
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- LWN, [Why Uber dropped PostgreSQL](https://lwn.net/Articles/696085/) (03/08/2016)
+- PostgreSQL 19, [Heap-Only Tuples](https://www.postgresql.org/docs/19/storage-hot.html), [REPACK](https://www.postgresql.org/docs/19/sql-repack.html), [Release Notes 19](https://www.postgresql.org/docs/19/release-19.html)

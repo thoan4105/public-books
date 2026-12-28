@@ -2,6 +2,9 @@
 
 > Đây là phần duy nhất trong bộ tài liệu mà **định nghĩa quan trọng hơn cơ chế**. Lý do: tên gọi của isolation level trong sản phẩm thực tế không khớp với định nghĩa lý thuyết, và ba engine đặt tên khác nhau cho những thứ giống nhau — và giống nhau cho những thứ khác nhau.
 
+!!! info "Phiên bản"
+    Đã rà lại theo tài liệu PostgreSQL 19 ngày 2026-12-28. Phần MySQL dựa trên báo cáo Jepsen cho 8.0.34; phần Spring theo Framework 7. Kịch bản write skew đã chạy lại bằng `labs/database/app`.
+
 ---
 
 ## 1. Khái niệm
@@ -19,7 +22,7 @@ Chuẩn ANSI định nghĩa 4 level bằng cách liệt kê anomaly nào bị c�
 
 Vấn đề: bảng này được viết với giả định ngầm rằng engine dùng **two-phase locking**. Khi MVCC ra đời, xuất hiện những anomaly mà bảng này không liệt kê — quan trọng nhất là **write skew** và **lost update**. Bài báo *"A Critique of ANSI SQL Isolation Levels"* (Berenson et al., 1995) chỉ ra chính xác điều này và đề xuất Snapshot Isolation như một level riêng nằm ngoài thang ANSI.
 
-**Hệ quả thực tế:** `REPEATABLE READ` của PostgreSQL và của InnoDB *đều* thực chất là Snapshot Isolation, nhưng hành vi vẫn khác nhau. `SERIALIZABLE` của Oracle thực chất cũng là Snapshot Isolation. Ba tên gọi giống nhau, ba ngữ nghĩa khác nhau.
+**Hệ quả thực tế:** `REPEATABLE READ` của PostgreSQL là Snapshot Isolation. `SERIALIZABLE` của Oracle cũng là Snapshot Isolation. Còn `REPEATABLE READ` của InnoDB **yếu hơn** Snapshot Isolation: nó đọc theo snapshot nhưng ghi lên bản mới nhất, và vẫn cho phép lost update (§7). Tên giống nhau, ngữ nghĩa khác nhau.
 
 ### 1.2 Danh sách anomaly đầy đủ
 
@@ -28,7 +31,7 @@ Vấn đề: bảng này được viết với giả định ngầm rằng engin
 | **Dirty read** | Đọc dữ liệu của tx chưa commit | RC trở lên (mọi engine MVCC đều chặn mặc định) |
 | **Non-repeatable read** | Đọc cùng row hai lần ra hai giá trị | RR / SI |
 | **Phantom** | Đọc cùng *điều kiện* hai lần ra khác số row | RR trong MVCC (snapshot cố định); RR trong 2PL cần predicate lock |
-| **Lost update** | Hai tx cùng đọc-sửa-ghi một row, một update biến mất | SI (first-updater-wins) hoặc `SELECT FOR UPDATE` |
+| **Lost update** | Hai tx cùng đọc-sửa-ghi một row, một update biến mất | SI (first-updater-wins) hoặc `SELECT FOR UPDATE`. **Không** bị chặn bởi `REPEATABLE READ` của MySQL |
 | **Write skew** | Hai tx đọc chung một tập, mỗi tx ghi row *khác nhau*, kết quả vi phạm ràng buộc trên tập đó | **Chỉ** serializable thật (SSI hoặc 2PL) |
 | **Read-only anomaly** | Một tx chỉ đọc cũng có thể thấy trạng thái không serializable | Chỉ SSI |
 
@@ -64,7 +67,7 @@ Cách kiểm tra thực dụng: dựng đồ thị phụ thuộc.
 
 1. Khi transaction bắt đầu (hoặc khi statement đầu tiên chạy), chụp một snapshot của DB tại một thời điểm logic.
 2. Mọi lần đọc đều nhìn snapshot đó, bất kể ai ghi gì sau đó.
-3. Khi commit: nếu có transaction khác đã commit và ghi vào **cùng row** trong khoảng thời gian sống của mình → abort (first-updater-wins / first-committer-wins).
+3. Khi ghi: nếu transaction khác đã sửa và commit **cùng row** đó sau snapshot của mình → abort. PostgreSQL kiểm tra ngay lúc `UPDATE` (first-updater-wins); định nghĩa gốc kiểm tra lúc commit (first-committer-wins).
 
 **Chặn được:** dirty read, non-repeatable read, phantom (nhờ snapshot cố định), lost update (nhờ bước 3).
 
@@ -105,13 +108,15 @@ Chi phí:
 
 ```java
 @Retryable(
-    retryFor = CannotSerializeTransactionException.class,
+    retryFor = PessimisticLockingFailureException.class,   // lớp cha của CannotAcquireLockException
     maxAttempts = 5,
     backoff = @Backoff(delay = 20, multiplier = 2, random = true)
 )
 @Transactional(isolation = Isolation.SERIALIZABLE)
 public void transfer(...) { ... }
 ```
+
+`CannotSerializeTransactionException` trong nhiều ví dụ cũ đã bị đánh dấu lỗi thời từ Spring 6.0.3. Lab với Spring Boot 4.2 nhận `CannotAcquireLockException` cho cả lỗi 40001 ở `REPEATABLE READ` lẫn `SERIALIZABLE`.
 
 Lưu ý: retry phải bọc **toàn bộ** transaction, kể cả phần đọc. Retry chỉ statement bị lỗi là vô nghĩa vì snapshot đã hỏng. Đây là lý do `@Retryable` phải nằm **ngoài** `@Transactional` về mặt thứ tự proxy — đặt sai thì retry chạy trong transaction đã abort và fail ngay.
 
@@ -121,7 +126,7 @@ Lưu ý: retry phải bọc **toàn bộ** transaction, kể cả phần đọc.
 |---|---|---|---|
 | Mặc định | READ COMMITTED | REPEATABLE READ | READ COMMITTED |
 | RC hoạt động thế nào | Snapshot mới **mỗi statement** | Read view mới mỗi statement | Snapshot mỗi statement (SCN) |
-| RR / SI | `REPEATABLE READ` = SI | `REPEATABLE READ` = SI + gap lock | không có level riêng |
+| RR / SI | `REPEATABLE READ` = SI | Đọc theo snapshot, ghi lên bản mới nhất, thêm gap lock. **Yếu hơn SI** | không có level riêng |
 | Level cao nhất | `SERIALIZABLE` = **SSI thật** | `SERIALIZABLE` = biến mọi SELECT thành shared lock (2PL) | `SERIALIZABLE` = **chỉ là SI** |
 | Chặn write skew? | Có (có false positive) | Có (throughput sụp) | **Không** |
 | App phải làm gì | Retry `40001` | Chấp nhận lock contention / deadlock | Tự dùng `SELECT FOR UPDATE` hoặc constraint |
@@ -130,7 +135,7 @@ Lưu ý: retry phải bọc **toàn bộ** transaction, kể cả phần đọc.
 
 1. **Oracle `SERIALIZABLE` không serializable.** Nó là SI. Nếu bạn dựa vào cái tên, bạn sẽ viết code sai. Đây là bẫy lớn nhất khi chuyển từ PostgreSQL sang Oracle.
 
-2. **InnoDB `REPEATABLE READ` không phải SI thuần.** Nó bổ sung **gap lock / next-key lock** cho các câu đọc có khoá (`SELECT ... FOR UPDATE`, và mọi `UPDATE`/`DELETE`). Điều này chặn được một số phantom ở mức ghi, nhưng đổi lại sinh ra deadlock ở những chỗ hoàn toàn bất ngờ — xem [`01-05-locking-concurrency.md`](../01-truc-kien-truc/01-05-locking-concurrency.md).
+2. **InnoDB `REPEATABLE READ` không phải SI.** Hai transaction cùng đọc rồi cùng ghi một row thì cả hai đều commit, một lần cập nhật mất, không lỗi nào. MariaDB có `innodb_snapshot_isolation`: khi bật, transaction ghi lên dòng đã đổi sau snapshot sẽ nhận lỗi và bị rollback. Ngoài ra InnoDB bổ sung **gap lock / next-key lock** cho các câu đọc có khoá (`SELECT ... FOR UPDATE`, và mọi `UPDATE`/`DELETE`). Điều này chặn được một số phantom ở mức ghi, nhưng đổi lại sinh ra deadlock ở những chỗ hoàn toàn bất ngờ — xem [`01-05-locking-concurrency.md`](../01-truc-kien-truc/01-05-locking-concurrency.md).
 
 3. **PostgreSQL RC tạo snapshot mới mỗi statement**, nên trong một transaction, hai `SELECT` giống hệt nhau có thể ra kết quả khác. Rất nhiều bug logic "chỉ xảy ra lúc tải cao" bắt nguồn từ chỗ này khi code giả định transaction = một cái nhìn nhất quán.
 
@@ -174,10 +179,9 @@ SELECT count(*) FROM doctors WHERE on_call;   -- 0
 Đổi `REPEATABLE READ` → `SERIALIZABLE` và chạy lại: session 2 nhận
 `ERROR: could not serialize access due to read/write dependencies among transactions`.
 
-**Đo chi phí SSI:**
+**Đo chi phí SSI:** PostgreSQL không có bộ đếm riêng cho lỗi 40001. Đếm ở tầng ứng dụng theo SQLSTATE, và so với tổng rollback:
 ```sql
-SELECT * FROM pg_stat_database WHERE datname = current_database();
--- xl_write_conflicts / deadlocks; và đếm 40001 ở tầng app
+SELECT xact_commit, xact_rollback, deadlocks FROM pg_stat_database WHERE datname = current_database();
 ```
 
 **InnoDB:**
@@ -201,7 +205,7 @@ ALTER SESSION SET ISOLATION_LEVEL = SERIALIZABLE;
 | Lựa chọn | Được | Mất |
 |---|---|---|
 | READ COMMITTED | Throughput cao nhất, ít abort | Không nhất quán trong transaction; app phải tự lo |
-| Snapshot Isolation | Đọc nhất quán, không chặn writer | Write skew, lost update ở dạng tinh vi |
+| Snapshot Isolation | Đọc nhất quán, không chặn writer | Write skew |
 | SSI (PostgreSQL) | Đúng theo lý thuyết, không cần khoá đọc | Abort rate; bắt buộc retry logic; tốn bộ nhớ theo dõi predicate |
 | 2PL Serializable (InnoDB) | Đúng, dễ hiểu | Throughput sụp, deadlock nhiều |
 | SI + `FOR UPDATE` thủ công | Kiểm soát chi tiết, chi phí thấp | Dễ sót; đúng/sai phụ thuộc kỷ luật của dev |
@@ -262,7 +266,38 @@ Trên InnoDB, chuyển từ RC lên RR bật gap lock cho các câu ghi → dead
 
 ---
 
-## 7. Câu hỏi Senior/Architect
+## 7. Case production
+
+### Jepsen kiểm tra MySQL và PostgreSQL
+
+**Bối cảnh.** Jepsen chạy hàng loạt transaction ngẫu nhiên rồi dùng công cụ Elle dựng lại đồ thị phụ thuộc (§2.2) để tìm chu trình. Đây là phép thử độc lập cho lời hứa của database, không phải đọc tài liệu.
+
+**MySQL 8.0.34 (12/2023).** Ở `REPEATABLE READ`, mức mặc định, họ tìm thấy trên một node khỏe mạnh:
+
+- lost update;
+- G-single và G2-item, tức các chu trình mà mức cùng tên theo định nghĩa của Adya phải cấm;
+- vi phạm nhất quán nội bộ: một transaction đọc lại dữ liệu và thấy kết quả không khớp với chính những gì nó đã thấy trước đó.
+
+**PostgreSQL 12.3 (06/2020).** Ở `SERIALIZABLE` họ tìm thấy một lỗi G2-item thật, đã được vá ở bản phụ kế tiếp. Ở `REPEATABLE READ`, hành vi đúng là Snapshot Isolation, tức cho phép write skew.
+
+**Tái hiện trong lab** (Spring Boot, PostgreSQL 19):
+
+| Kịch bản | Mức | Kết quả |
+|---|---|---|
+| Hai bên đọc 0 rồi ghi 1 | `READ COMMITTED` | Cả hai commit, mất một lần cập nhật |
+| Như trên | `REPEATABLE READ` | Một bên nhận `CannotAcquireLockException` |
+| Write skew | `REPEATABLE READ` | Cả hai commit, tổng thành -100 |
+| Write skew | `SERIALIZABLE` | Một bên bị từ chối, tổng còn 50 |
+
+**Áp vào hệ thống của bạn.** Tìm mọi chỗ code đọc một số, tính trong Java, rồi ghi lại. Với mỗi chỗ, trả lời: nếu hai request chạy cùng lúc thì ai bị từ chối? Không có câu trả lời nghĩa là đang mất dữ liệu lúc cao tải. Chọn một trong ba: `UPDATE ... SET x = x + ?`, `@Version`, hoặc `SELECT ... FOR UPDATE`.
+
+Đội chuyển từ PostgreSQL sang MySQL cần lưu ý: code dựa vào `REPEATABLE READ` để chặn lost update sẽ **im lặng** ngừng hoạt động.
+
+**Giới hạn.** Jepsen chứng minh được lỗi tồn tại, không chứng minh được là không còn lỗi.
+
+---
+
+## 8. Câu hỏi Senior/Architect
 
 1. Vì sao Snapshot Isolation không chặn được write skew? Trả lời bằng cơ chế phát hiện xung đột, không bằng ví dụ.
 2. SSI chỉ theo dõi rw-dependency chứ không dựng cả precedence graph. Định lý nào cho phép làm vậy, và cái giá của việc đơn giản hoá đó là gì?
@@ -271,3 +306,14 @@ Trên InnoDB, chuyển từ RC lên RR bật gap lock cho các câu ghi → dead
 5. Vì sao PostgreSQL RC tạo snapshot mới mỗi statement mà không phải mỗi transaction? Điều đó làm gì hỏng nếu code giả định ngược lại?
 6. Hệ thống dùng `SERIALIZABLE` có abort rate 15%. Chẩn đoán: những nguyên nhân nào có thể gây ra, và làm sao phân biệt false positive của SSI với xung đột thật?
 7. Serializable và linearizable khác nhau chỗ nào? Cho một ví dụ mà hệ thống serializable trả về dữ liệu cũ một cách hợp lệ.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- Jepsen, [MySQL 8.0.34](https://jepsen.io/analyses/mysql-8.0.34) (19/12/2023), [PostgreSQL 12.3](https://jepsen.io/analyses/postgresql-12.3)
+- PostgreSQL 19, [Transaction Isolation](https://www.postgresql.org/docs/19/transaction-iso.html)
+- MySQL 8.4, [InnoDB Transaction Isolation Levels](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-transaction-isolation-levels.html)
+- MariaDB, [InnoDB System Variables](https://mariadb.com/docs/server/server-usage/storage-engines/innodb/innodb-system-variables) (`innodb_snapshot_isolation`)

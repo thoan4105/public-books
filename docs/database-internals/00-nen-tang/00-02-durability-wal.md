@@ -2,6 +2,9 @@
 
 > WAL không phải là "một file log". Nó là một **giao thức** với đúng một quy tắc bất biến. Hiểu quy tắc đó thì suy ra được toàn bộ hành vi commit, checkpoint và recovery của cả ba engine.
 
+!!! info "Phiên bản"
+    Đã rà lại theo tài liệu PostgreSQL 19 ngày 2026-12-28. Tên cột thống kê checkpoint và WAL đã đổi ở PG17 và PG18; bài ghi cả tên cũ. Phần InnoDB đối chiếu tài liệu MySQL 8.4.
+
 ---
 
 ## 1. Khái niệm
@@ -140,7 +143,7 @@ MVCC undo-based  →  không bloat trong data page, rollback đọc ngược und
                  →  recovery có pha UNDO, và "rollback 3 tiếng sau khi kill query" là chuyện thật
 ```
 
-Câu hỏi chẩn đoán kinh điển: *"Tôi `kill` một `UPDATE` 50 triệu row trên MySQL, sao instance vẫn treo?"* → nó đang chạy pha UNDO, đọc ngược undo log để khôi phục từng row. Trên PostgreSQL cùng tình huống thì trả về gần như tức thì, nhưng để lại 50 triệu dead tuple cho VACUUM.
+Câu hỏi chẩn đoán kinh điển: *"Tôi `kill` một `UPDATE` 50 triệu row trên MySQL, sao bảng vẫn bị khoá?"* → nó đang chạy pha UNDO, đọc ngược undo log để khôi phục từng row, và giữ khoá tới khi xong. Tài liệu MySQL ước tính việc này có thể lâu gấp 3–4 lần thời gian transaction đã chạy. Khởi động lại không giúp: rollback chạy tiếp ở nền sau khi server mở lại. Trên PostgreSQL cùng tình huống thì trả về gần như tức thì, nhưng để lại 50 triệu dead tuple cho VACUUM.
 
 ---
 
@@ -149,10 +152,14 @@ Câu hỏi chẩn đoán kinh điển: *"Tôi `kill` một `UPDATE` 50 triệu r
 **PostgreSQL**
 ```sql
 SELECT pg_current_wal_lsn();
-SELECT * FROM pg_stat_wal;                    -- wal_records, wal_bytes, wal_sync_time
-SELECT * FROM pg_stat_bgwriter;               -- checkpoints_timed vs checkpoints_req
+SELECT * FROM pg_stat_wal;                    -- wal_records, wal_fpi, wal_bytes
+SELECT num_timed, num_requested FROM pg_stat_checkpointer;      -- PG17+
+SELECT backend_type, writes, fsyncs, fsync_time                 -- PG18+
+FROM   pg_stat_io WHERE object = 'wal' AND fsyncs > 0;
 ```
-Dấu hiệu xấu: `checkpoints_req` (do đầy `max_wal_size`) lớn hơn `checkpoints_timed` → checkpoint bị ép, `max_wal_size` quá nhỏ.
+Trước PG17, hai cột checkpoint nằm ở `pg_stat_bgwriter` với tên `checkpoints_timed` và `checkpoints_req`. Trước PG18, thời gian flush nằm ở `pg_stat_wal.wal_sync_time`.
+
+Dấu hiệu xấu: `num_requested` lớn hơn `num_timed`. Checkpoint đang bị ép, thường vì `max_wal_size` quá nhỏ. Con số này cũng gồm cả checkpoint do bạn gõ lệnh hoặc do base backup.
 
 ```
 log_checkpoints = on     -- bật vĩnh viễn trên production, chi phí gần bằng 0
@@ -184,7 +191,7 @@ SELECT * FROM v$instance_recovery;   -- ước lượng recovery time hiện t�
 |---|---|---|
 | `fsync` mỗi commit | Durability tuyệt đối | Commit latency chạm trần thiết bị |
 | Group commit | Throughput tăng nhiều lần | Latency đơn lẻ tăng nhẹ; khó dự đoán p99 |
-| `synchronous_commit = off` | Throughput tăng vọt, không cần đổi hardware | Mất tx trong cửa sổ vài trăm ms khi crash |
+| `synchronous_commit = off` | Throughput tăng vọt, không cần đổi hardware | Mất tx trong cửa sổ tối đa khoảng 3 × `wal_writer_delay` khi crash |
 | Checkpoint thưa | Ít IO ghi, ít full page write | RTO dài; log lớn |
 | Checkpoint dày | RTO ngắn | IO ghi liên tục, WAL volume cao |
 | Không có UNDO phase (PG) | Rollback O(1), recovery đơn giản | Bloat, cần VACUUM, XID wraparound |
@@ -195,7 +202,7 @@ SELECT * FROM v$instance_recovery;   -- ước lượng recovery time hiện t�
 ## 5. Best practices
 
 - Bật `log_checkpoints` (PG) ngay từ ngày đầu. Không có nó thì mọi phân tích checkpoint đều là đoán.
-- Đặt `max_wal_size` đủ lớn để checkpoint chạy theo `checkpoint_timeout` chứ không bị ép — mục tiêu: `checkpoints_req` ≈ 0.
+- Đặt `max_wal_size` đủ lớn để checkpoint chạy theo `checkpoint_timeout` chứ không bị ép — mục tiêu: `num_requested` tăng rất chậm.
 - Tune Oracle bằng `FAST_START_MTTR_TARGET` (mục tiêu RTO) thay vì các tham số flush cấp thấp.
 - Với InnoDB, giám sát **checkpoint age** chứ không chỉ dirty page ratio. Redo log quá nhỏ là nguyên nhân số một của flush storm.
 - Đặt WAL/redo lên thiết bị riêng nếu workload write-heavy: WAL là sequential, data là random — trộn chung khiến cả hai chậm.
@@ -227,7 +234,23 @@ Mất vài transaction cuối = chấp nhận được trong nhiều ngữ cản
 
 ---
 
-## 7. Câu hỏi Senior/Architect
+## 7. Case production
+
+Hai case minh họa trực tiếp cho bài này nằm ở bài khác:
+
+- **`fsync` báo thành công mà dữ liệu đã mất** (PostgreSQL, 2018): [00-01 §7](00-01-storage-io-reality.md#7-case-production).
+- **WAL bị xóa trước khi secondary kịp nhận** (GitLab, 2017): [04-02](../04-van-hanh/04-02-backup-va-khoi-phuc.md#5-case-production).
+
+**Tự đo trên hệ thống của bạn.** Lab [`09-replica.sh`](https://github.com/thoan4105/public-books/blob/main/labs/database/09-replica.sh) đo độ trễ một `UPDATE` với một client: 0,08 ms khi `synchronous_commit = off`, 5,0 ms khi flush tại chỗ, 6,1 ms khi chờ thêm standby. Con số trên máy bạn sẽ khác; tỷ lệ giữa chúng mới đáng quan tâm: gần như toàn bộ thời gian của một lệnh ghi nhỏ là chờ flush.
+
+```sql
+-- bao nhiêu phần WAL là full page image
+SELECT wal_records, wal_fpi, pg_size_pretty(wal_bytes) AS wal FROM pg_stat_wal;
+```
+
+---
+
+## 8. Câu hỏi Senior/Architect
 
 1. Chứng minh vì sao Write-Ahead Rule phải theo chiều "log trước, page sau" chứ không phải ngược lại. Dựng một kịch bản crash cụ thể cho chiều sai.
 2. Vì sao pha REDO phải replay cả thay đổi của transaction chưa commit? Điều gì hỏng nếu bỏ qua chúng?
@@ -236,3 +259,13 @@ Mất vài transaction cuối = chấp nhận được trong nhiều ngữ cản
 5. Hệ thống có `log file sync` trung bình 12ms trong khi `log file parallel write` chỉ 1ms. Nghẽn ở đâu? Liệt kê ba giả thuyết và cách phân biệt.
 6. Thiết kế cấu hình durability cho: (a) sổ cái ngân hàng, (b) bảng clickstream 200k rows/s, (c) session store. Biện luận từng lựa chọn, không copy giá trị.
 7. Tại sao Oracle cho tune checkpoint bằng RTO còn PostgreSQL thì bằng tham số IO? Cách nào tốt hơn và vì sao Postgres chưa làm được như vậy?
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- PostgreSQL 19, [Write Ahead Log](https://www.postgresql.org/docs/19/runtime-config-wal.html), [Monitoring: pg_stat_checkpointer, pg_stat_io](https://www.postgresql.org/docs/19/monitoring-stats.html)
+- PostgreSQL, [Release Notes 17](https://www.postgresql.org/docs/17/release-17.html), [18](https://www.postgresql.org/docs/18/release-18.html)
+- MySQL 8.4, [InnoDB Recovery](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-recovery.html)

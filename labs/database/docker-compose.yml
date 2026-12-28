@@ -1,0 +1,47 @@
+# Lab PostgreSQL: một primary và một standby streaming.
+# Chỉ dùng để học: mật khẩu nằm trong file, không có TLS, không có backup.
+name: hoanhoc-db-lab
+
+services:
+  primary:
+    image: postgres:19
+    container_name: hoanhoc-db-primary
+    environment:
+      POSTGRES_PASSWORD: lab
+    command: postgres -c shared_buffers=512MB -c max_wal_size=4GB -c random_page_cost=1.1 -c shared_preload_libraries=pg_stat_statements -c max_prepared_transactions=5
+    volumes:
+      - ./init-primary.sh:/docker-entrypoint-initdb.d/init-primary.sh:ro
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      # -h 127.0.0.1: lúc khởi tạo, server tạm chỉ nghe trên socket
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+
+  standby:
+    image: postgres:19
+    container_name: hoanhoc-db-standby
+    depends_on:
+      primary:
+        condition: service_healthy
+    user: postgres
+    environment:
+      PGPASSWORD: lab
+      PGDATA: /tmp/standby
+    # Mỗi lần tạo container mới thì chép lại toàn bộ dữ liệu từ primary
+    command:
+      - bash
+      - -c
+      - |
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          pg_basebackup -h primary -U postgres -D "$$PGDATA" -R -X stream -C -S standby1
+        fi
+        # Standby phải có max_prepared_transactions không thấp hơn primary
+        exec postgres -c shared_buffers=128MB -c max_prepared_transactions=5
+    ports:
+      - "127.0.0.1:55433:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      retries: 30

@@ -22,8 +22,9 @@ Tài liệu phải vừa cung cấp kiến thức, vừa có ví dụ và đối
 ## Còn treo
 
 - GitHub Pages: đã bật, site chạy tại https://thoan4105.github.io/public-books/ (kiểm tra 2026-12-28).
-
-- Bộ Kafka: chờ người dùng xem, chưa commit. Link tới `labs/kafka` trên GitHub trả 404 cho tới khi push.
+- Bộ Database: đã push 2026-12-29, chờ người dùng góp ý.
+- Database, chưa có case công khai đủ tốt: index bloat (02-01), cấu hình bộ nhớ (01-02). Bài gốc của Uber không mở được, 01-03 dựa trên LWN và ghi rõ là nguồn gián tiếp.
+- Database, phần InnoDB và Oracle: chỉ đối chiếu tài liệu ở chỗ đã sửa, chưa chạy lab.
 - Loại C (skipped) và share group: chưa tìm được postmortem công khai, đã ghi rõ trong bài.
 - Tiered storage (KIP-405) mới nhắc ở `13`, chưa có bài. Nguồn đã đọc: bài Honeycomb về metadata của Confluent Tiered Storage (bản thương mại).
 - Ngoài Kafka, chưa sửa: mô tả SYN queue ở `base-os/01` và `base-os/05` cần đối chiếu lại.
@@ -33,5 +34,6 @@ Tài liệu phải vừa cung cấp kiến thức, vừa có ví dụ và đối
 | Đợt | Nội dung | Trạng thái |
 |---|---|---|
 | 0 | Hai bài Kafka làm thử | Khuôn mẫu đã được duyệt 2026-12-28 |
-| 1 | Toàn bộ Kafka: sửa lỗi, cập nhật 4.4, case, bài 14 (share group), bài 15 và `labs/kafka` | Đã viết và kiểm tra ở máy 2026-12-28, chưa commit |
-| 2–6 | Xem mục 4 của kế hoạch | Chưa bắt đầu; tiếp theo là Database |
+| 1 | Toàn bộ Kafka: sửa lỗi, cập nhật 4.4, case, bài 14 (share group), bài 15 và `labs/kafka` | Đã push và deploy 2026-12-28 (`eb9ae7d`) |
+| 2 | Database: sửa 11 bài tầng 0–1 theo PG 19, viết 11 bài tầng 2–6, `07-lab.md`, `labs/database` | Đã push 2026-12-29 |
+| 3–6 | Xem mục 4 của kế hoạch | Chưa bắt đầu; tiếp theo là Distributed Systems và Redis |

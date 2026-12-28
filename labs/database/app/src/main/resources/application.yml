@@ -1,0 +1,23 @@
+spring:
+  main:
+    web-application-type: none
+    banner-mode: off
+  datasource:
+    url: jdbc:postgresql://localhost:55432/postgres
+    username: postgres
+    password: lab
+    hikari:
+      maximum-pool-size: 2
+      connection-timeout: 3000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: create
+    properties:
+      hibernate.generate_statistics: true
+      hibernate.jdbc.batch_size: 50
+logging:
+  level:
+    root: warn
+    org.hibernate.engine.internal.StatisticalLoggingSessionEventListener: warn
+    com.zaxxer.hikari: error

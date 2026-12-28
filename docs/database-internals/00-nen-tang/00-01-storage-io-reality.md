@@ -2,6 +2,9 @@
 
 > Mọi quyết định kiến trúc của một RDBMS đều là hệ quả của ba sự thật vật lý. File này là ba sự thật đó.
 
+!!! info "Phiên bản"
+    Đã rà lại theo tài liệu PostgreSQL 19 ngày 2026-12-28. Phần InnoDB và Oracle mô tả cơ chế, chưa chạy lại trên bản mới nhất. Các con số độ trễ là bậc độ lớn để suy luận, không phải kết quả đo.
+
 ---
 
 ## 1. Khái niệm
@@ -45,7 +48,7 @@ Sự thật (1) sinh ra buffer pool. Sự thật (2) sinh ra toàn bộ nghệ t
 
 - Khoảng cách NVMe → network cross-region là ~1000×. Đây là lý do synchronous replication cross-region gần như luôn không khả thi cho OLTP: commit latency bị chi phối bởi tốc độ ánh sáng, không phải bởi tuning.
 
-- HDD vs SSD khác nhau ở **random access**, không phải sequential. Sequential throughput chỉ chênh ~5–10×; random IOPS chênh ~1000×. Đây là gốc rễ của `random_page_cost` trong PostgreSQL: giá trị mặc định 4.0 mô hình hoá HDD, và trên NVMe nó sai lệch nghiêm trọng khiến optimizer né index scan.
+- HDD vs SSD khác nhau ở **random access**, không phải sequential. Sequential throughput chỉ chênh ~5–10×; random IOPS chênh ~1000×. Đây là bối cảnh của `random_page_cost` trong PostgreSQL. Tài liệu nói rõ: trên đĩa quay, đọc ngẫu nhiên đắt hơn 4 lần rất nhiều; con số 4.0 đã giả định phần lớn lần đọc ngẫu nhiên nằm sẵn trong cache. Trên NVMe tỷ lệ đó thường vẫn cao hơn thực tế và làm optimizer né index scan.
 
 ### 2.2 Page là đơn vị IO — hệ quả sâu hơn bạn tưởng
 
@@ -104,7 +107,7 @@ Ba cách xử lý, ba engine ba lựa chọn:
 `fsync(fd)` yêu cầu OS flush page cache của file đó xuống thiết bị. Nhưng:
 
 - Thiết bị có thể có **volatile write cache** riêng. `fsync` phải phát lệnh FLUSH/FUA xuống thiết bị. Nếu disk controller nói dối (một số RAID card, một số SSD tiêu dùng), durability mất mà không có cách phát hiện từ tầng DB.
-- Trên Linux < 4.13, nếu `fsync` gặp lỗi IO, lỗi có thể bị "nuốt" ở lần `fsync` sau — sự cố nổi tiếng **fsyncgate 2018** của PostgreSQL. Hậu quả: PostgreSQL đổi hành vi thành panic khi `fsync` fail, vì không có cách nào biết page nào đã mất.
+- **`fsync` báo lỗi rồi thì gọi lại không cứu được.** Sau khi ghi hỏng, Linux đánh dấu page là sạch, nên lần `fsync` sau có thể báo thành công dù dữ liệu đã mất. Xem case ở §7.
 - `fdatasync` rẻ hơn `fsync` (không flush metadata như mtime) — đây là lý do `wal_sync_method` mặc định là `fdatasync` trên Linux.
 
 **Cách kiểm chứng** (không chạy trên production):
@@ -126,7 +129,7 @@ Nếu số op/s của `fdatasync` cao bất thường (ví dụ > 50k/s trên đ
 | Cần đo | PostgreSQL | InnoDB | Oracle |
 |---|---|---|---|
 | Buffer hit ratio | `pg_stat_database.blks_hit / (blks_hit+blks_read)` | `SHOW ENGINE INNODB STATUS` → Buffer pool hit rate | `v$sysstat` (consistent gets vs physical reads) |
-| Chi phí commit / fsync | `pg_stat_wal.wal_sync_time` (cần `track_wal_io_timing`) | `Innodb_os_log_fsyncs` | wait event `log file sync` trong `v$system_event` |
+| Chi phí commit / fsync | `pg_stat_io` với `object = 'wal'`: `fsyncs`, `fsync_time` (PG18+, cần `track_wal_io_timing`); PG14–17 dùng `pg_stat_wal.wal_sync_time` | `Innodb_os_log_fsyncs` | wait event `log file sync` trong `v$system_event` |
 | Write amplification | `pg_stat_wal.wal_bytes` so với data thay đổi | `Innodb_dblwr_pages_written` | redo size trong `v$sysstat` |
 | Random vs sequential IO | `pg_statio_*` + `iostat -x` | `Innodb_data_reads` + `iostat` | ASH: `db file sequential read` vs `db file scattered read` |
 
@@ -150,7 +153,7 @@ Nếu số op/s của `fdatasync` cao bất thường (ví dụ > 50k/s trên đ
 
 - **Đo trước khi tune.** `pg_test_fsync`, `fio` với đúng block size và queue depth của workload thật. Con số vendor công bố luôn là sequential 128KB QD32 — không liên quan gì tới OLTP.
 - **Kiểm tra thiết bị có nói dối về flush không** trước khi tin vào bất kỳ cấu hình durability nào.
-- **Chỉnh `random_page_cost` theo thiết bị thật.** Trên NVMe: 1.1. Đây là một trong số ít tham số mà giá trị mặc định gần như luôn sai trên hạ tầng hiện đại.
+- **Chỉnh `random_page_cost` theo thiết bị thật.** Trên NVMe, 1.1 là điểm khởi đầu quen dùng. Đổi xong phải so lại các truy vấn chính, vì nó ảnh hưởng tới mọi plan.
 - **Đặt page size theo workload chi phối**, không theo mặc định — nhưng chỉ khi bạn đo được lợi ích, vì đổi page size của PostgreSQL cần compile lại và initdb.
 - **Tính write amplification tổng** khi sizing storage: DB-level × filesystem × SSD-level. Bỏ qua bước này là lý do phổ biến khiến SSD hết chu kỳ ghi sớm hơn dự tính vài năm.
 
@@ -162,20 +165,47 @@ Nếu số op/s của `fdatasync` cao bất thường (ví dụ > 50k/s trên đ
 `iostat` báo 500 MB/s và bạn kết luận đĩa ổn. Nhưng OLTP đau vì *latency của random 8KB read*, không phải bandwidth. Chỉ số cần nhìn là `await` / `r_await`, không phải `rMB/s`.
 
 **6.2 `shared_buffers = 75% RAM` copy từ hướng dẫn của MySQL**
-InnoDB dùng `O_DIRECT`, bypass OS page cache → 75% RAM là hợp lý. PostgreSQL **cố ý** dựa vào OS page cache → đặt 75% gây double buffering, mỗi page tồn tại 2 bản trong RAM, hiệu dụng giảm. Khuyến nghị thực tế cho PostgreSQL: 25% và để phần còn lại cho OS cache.
+InnoDB dùng `O_DIRECT`, bypass OS page cache → 75% RAM là hợp lý. PostgreSQL mặc định dựa vào OS page cache → đặt 75% gây double buffering, mỗi page tồn tại 2 bản trong RAM, hiệu dụng giảm. Khuyến nghị thực tế cho PostgreSQL: 25% và để phần còn lại cho OS cache.
 
 **6.3 Bật `synchronous_commit = off` để "cho nhanh" mà không hiểu mất gì**
-Không mất tính toàn vẹn (DB vẫn consistent sau crash) nhưng **mất các transaction đã báo commit thành công** trong khoảng `wal_writer_delay`. Với hệ thống tài chính đây là không chấp nhận được; với bảng log/analytics thì hoàn toàn hợp lý. Đây là quyết định business, không phải quyết định kỹ thuật.
+Không mất tính toàn vẹn (DB vẫn consistent sau crash) nhưng **mất các transaction đã báo commit thành công** trong tối đa khoảng 3 × `wal_writer_delay`. Với hệ thống tài chính đây là không chấp nhận được; với bảng log/analytics thì hoàn toàn hợp lý. Đây là quyết định business, không phải quyết định kỹ thuật.
 
 **6.4 SSD tiêu dùng trong production DB**
 Không có power-loss protection capacitor → khi mất điện, dữ liệu trong DRAM cache của SSD bay mất *dù* đã `fsync`. Enterprise SSD có PLP; đây là khác biệt thật, không phải marketing.
 
-**6.5 Checkpoint quá thưa để "giảm IO"**
+**6.5 Tắt data checksum**
+Từ PG18, `initdb` bật checksum sẵn. Cụm nâng cấp từ bản cũ có thể vẫn tắt; kiểm tra bằng `SHOW data_checksums`. Không có nó, page hỏng được đọc như dữ liệu bình thường.
+
+**6.6 Checkpoint quá thưa để "giảm IO"**
 Tăng `max_wal_size` để checkpoint ít lại → giảm số full page write, đúng. Nhưng crash recovery time tăng tỉ lệ thuận với lượng WAL phải replay. Trade-off là *IO đều đặn* ↔ *RTO*. Phải quyết định dựa trên SLA, không phải cảm tính.
 
 ---
 
-## 7. Câu hỏi Senior/Architect
+## 7. Case production
+
+### PostgreSQL và `fsync`, 2018: báo thành công mà dữ liệu đã mất
+
+**Bối cảnh.** Suốt nhiều năm PostgreSQL tin rằng `fsync()` trả về thành công nghĩa là mọi thứ ghi từ lần trước đều đã xuống đĩa. Nếu `fsync` lỗi, checkpoint thất bại và lần checkpoint sau thử lại.
+
+**Triệu chứng.** Cuối tháng 3/2018, Craig Ringer báo lên danh sách thư pgsql-hackers: sau lỗi I/O của thiết bị, PostgreSQL có thể mất dữ liệu mà không để lại lỗi nào ở tầng ứng dụng.
+
+**Cơ chế.** Khi ghi nền thất bại, kernel Linux thường bỏ dữ liệu trong page và đánh dấu page là **sạch**. Lỗi chỉ được báo một lần, có khi cho tiến trình khác. Lần `fsync` thử lại không còn page bẩn nào nên trả về thành công. PostgreSQL ghi nhận checkpoint đã xong và xóa WAL cũ, tức là xóa luôn bản sao cuối cùng của thay đổi đó.
+
+Linux 4.13 cải thiện việc báo lỗi nhưng chưa đủ: ở 4.13 và 4.15, `fsync` chỉ thấy lỗi xảy ra **sau** khi file được mở, trong khi checkpointer thường mở lại file. Từ 4.16 hành vi này tốt hơn, còn việc gọi lại `fsync` thì vẫn không an toàn.
+
+**Cách xử lý.** Từ PG12, và được đưa ngược về các bản tới 9.4, PostgreSQL **PANIC** khi `fsync` lỗi. Dừng hẳn rồi dựng lại từ WAL là cách duy nhất chắc chắn, vì WAL vẫn còn.
+
+**Áp vào hệ thống của bạn.**
+
+- PANIC kèm `could not fsync file` trong log là lỗi **thiết bị**. Chuyển sang replica và thay đĩa; đừng chỉ khởi động lại.
+- Code Java tự ghi file quan trọng bằng `FileChannel.force()` cũng gặp đúng vấn đề này: `force()` ném `IOException` thì phải ghi lại từ dữ liệu gốc, không phải gọi `force()` lần nữa.
+- Ổ thin-provisioned hoặc ổ mạng hết chỗ cũng sinh lỗi ghi muộn kiểu này. Cảnh báo dung lượng ở tầng lưu trữ, không chỉ ở filesystem.
+
+**Giới hạn.** Hành vi khác nhau theo hệ điều hành và filesystem; bảng đầy đủ ở trang wiki bên dưới.
+
+---
+
+## 8. Câu hỏi Senior/Architect
 
 1. Tại sao WAL phải `fsync` khi commit còn data page thì không? Dẫn từ write-ahead rule, không phải từ "tài liệu nói vậy".
 2. Nếu thiết bị đảm bảo ghi 8KB nguyên tử, PostgreSQL có thể tắt `full_page_writes` không? Được lợi gì, rủi ro gì? Làm sao xác minh đảm bảo đó là thật?
@@ -183,3 +213,14 @@ Tăng `max_wal_size` để checkpoint ít lại → giảm số full page write,
 4. Vì sao `random_page_cost = 4` lại khiến optimizer *né* index scan chứ không phải ngược lại? Viết ra công thức cost để chứng minh.
 5. So sánh chi phí tổng của `full_page_writes` (PostgreSQL) và doublewrite buffer (InnoDB) trên workload ghi ngẫu nhiên 10k TPS. Cái nào tệ hơn, và tệ hơn ở chiều nào (IOPS, bandwidth, WAL volume, replication lag)?
 6. Vì sao Oracle không cần cơ chế chống torn page tương đương, và giả định nào phải đúng để điều đó an toàn?
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- LWN, [PostgreSQL's fsync() surprise](https://lwn.net/Articles/752063/) (18/04/2018)
+- PostgreSQL wiki, [Fsync Errors](https://wiki.postgresql.org/wiki/Fsync_Errors)
+- PostgreSQL 19, [Query Planning: random_page_cost](https://www.postgresql.org/docs/19/runtime-config-query.html)
+- PostgreSQL 18, [Release Notes](https://www.postgresql.org/docs/18/release-18.html) (checksum mặc định, `pg_stat_io` cho WAL)

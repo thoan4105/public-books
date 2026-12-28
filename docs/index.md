@@ -14,7 +14,7 @@ Chín bộ tài liệu về hệ thống backend, viết bằng tiếng Việt c
 | Bộ tài liệu | Nội dung | Quy mô |
 |---|---|---|
 | [Phần cứng, OS, I/O và mạng](base-os/README.md) | Cache, virtual memory, `fsync`, TCP và phương pháp đo latency | 7 phần |
-| [Database Internals](database-internals/README.md) | So sánh PostgreSQL, InnoDB và Oracle theo trục kiến trúc: MVCC, lock, WAL, plan | 11 bài đầy đủ, 5 tầng ở dạng dàn ý |
+| [Database Internals](database-internals/README.md) | So sánh PostgreSQL, InnoDB và Oracle theo trục kiến trúc: MVCC, lock, WAL, plan | 22 bài và lab, theo PostgreSQL 19 |
 | [Distributed Systems](distributed-systems/README.md) | Consistency, failure mode, idempotency, consensus, replication, backpressure | 13 bài |
 
 ## Messaging và cache

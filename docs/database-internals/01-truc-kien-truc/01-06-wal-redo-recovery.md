@@ -2,6 +2,9 @@
 
 > [`00-02`](../00-nen-tang/00-02-durability-wal.md) trình bày **giao thức** durability (Write-Ahead Rule, LSN, checkpoint, recovery phase). File này so sánh **cách triển khai cụ thể** của ba engine và những khác biệt vận hành phát sinh. Đọc [`00-02`](../00-nen-tang/00-02-durability-wal.md) trước.
 
+!!! info "Phiên bản"
+    Đã rà lại theo tài liệu PostgreSQL 19 ngày 2026-12-28. Thống kê checkpoint chuyển sang `pg_stat_checkpointer` từ PG17. Phần recovery của InnoDB theo tài liệu MySQL 8.4.
+
 ---
 
 ## 1. Bản đồ khái niệm tương đương
@@ -99,9 +102,9 @@ Thời gian ≈ lượng WAL sau checkpoint ÷ tốc độ replay (single-thread
 ```
 1. Scan redo từ checkpoint
 2. REDO (song song, nhiều thread từ 8.0)
-3. UNDO các transaction chưa commit — có thể rất lâu
+3. Mở kết nối, rồi UNDO các transaction chưa commit ở NỀN
 ```
-Pha 3 là lý do "MySQL khởi động lại mất 40 phút" sau khi crash giữa một `UPDATE` lớn.
+Pha 3 không chặn việc mở server, nhưng transaction đang rollback vẫn **giữ khoá** các row nó đã sửa. Tài liệu MySQL ước tính rollback có thể lâu gấp 3–4 lần thời gian transaction đã chạy, và không hủy được. `innodb_force_recovery` ≥ 3 bỏ qua bước này nhưng chỉ dành cho cứu dữ liệu.
 
 **Oracle** (instance recovery)
 ```
@@ -109,9 +112,9 @@ Pha 3 là lý do "MySQL khởi động lại mất 40 phút" sau khi crash giữ
 2. Mở database (users vào được NGAY tại đây)
 3. Rollback các tx chưa commit — chạy NỀN, không chặn
 ```
-Điểm mạnh thật sự của Oracle: **database mở trước khi rollback xong**. Block nào cần rollback thì rollback lúc truy cập (on-demand). RTO thực tế ngắn hơn nhiều so với hai engine kia trong cùng kịch bản.
+**Database mở trước khi rollback xong**, và block nào cần rollback thì rollback lúc truy cập (on-demand), nên phiên mới không phải đợi cả transaction lớn được hoàn tác.
 
-Đây là khác biệt đáng học: cả ba đều phải làm cùng lượng công việc, nhưng Oracle **sắp xếp lại thứ tự** để người dùng vào được sớm nhất. Tối ưu hoá về *cảm nhận sẵn sàng* chứ không phải về tổng công việc.
+Điểm chung đáng học: cả ba đều mở cửa ngay sau REDO. PostgreSQL không có gì để hoàn tác và trả giá sau bằng VACUUM; InnoDB và Oracle hoàn tác ở nền. Khác biệt nằm ở những row mà transaction dở dang đã chạm vào.
 
 ---
 
@@ -119,10 +122,14 @@ Pha 3 là lý do "MySQL khởi động lại mất 40 phút" sau khi crash giữ
 
 **PostgreSQL**
 ```sql
-SELECT * FROM pg_stat_bgwriter;
--- checkpoints_timed vs checkpoints_req: req nhiều = max_wal_size nhỏ
--- buffers_checkpoint / buffers_clean / buffers_backend
--- buffers_backend CAO = backend tự flush vì bgwriter không kịp → tín hiệu xấu
+SELECT num_timed, num_requested, num_done, buffers_written FROM pg_stat_checkpointer;  -- PG17+
+-- num_requested nhiều hơn num_timed = thường do max_wal_size nhỏ
+-- PG16 trở về trước: pg_stat_bgwriter.checkpoints_timed / checkpoints_req
+
+SELECT backend_type, context, writes, fsyncs FROM pg_stat_io      -- PG16+
+WHERE  object = 'relation' AND writes > 0;
+-- 'client backend' với context 'normal' cao = backend phải tự ghi page bẩn → tín hiệu xấu
+-- context 'bulkread'/'bulkwrite'/'vacuum' là bình thường
 
 SELECT pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(),'0/0'));
 SELECT * FROM pg_stat_archiver;   -- failed_count > 0 là khẩn cấp
@@ -153,7 +160,7 @@ WHERE  event LIKE 'log file%';
 ## 6. Lỗi thường gặp trong production
 
 **6.1 `pg_wal` đầy đĩa**
-Ba nguyên nhân, theo tần suất: replication slot inactive; `archive_command` fail âm thầm; `wal_keep_size` đặt quá lớn. Hậu quả: cluster dừng. Phòng: `max_slot_wal_keep_size` + alert trên `pg_stat_archiver.failed_count`.
+Ba nguyên nhân hay gặp: replication slot inactive; `archive_command` fail âm thầm; `wal_keep_size` đặt quá lớn. Hậu quả: cluster dừng. Phòng: `max_slot_wal_keep_size` + alert trên `pg_stat_archiver.failed_count`.
 
 **6.2 Furious flushing của InnoDB**
 Redo log quá nhỏ so với write rate. TPS dạng răng cưa. Sửa: tăng `innodb_redo_log_capacity` — nhưng phải tính lại recovery time.
@@ -167,17 +174,44 @@ Vì replay là single-threaded. Nếu RTO quan trọng, đo thực tế bằng c
 **6.5 Tăng redo log để "cho mượt" rồi vi phạm SLA**
 Redo 8GB làm IO mượt nhưng recovery có thể 30 phút. Nếu RTO là 5 phút thì cấu hình sai. Phải quyết định từ SLA đi xuống.
 
-**6.6 `checkpoints_req` >> `checkpoints_timed`**
+**6.6 `num_requested` >> `num_timed`** (trước PG17: `checkpoints_req`, `checkpoints_timed`)
 Checkpoint liên tục bị ép bởi `max_wal_size`. Mỗi checkpoint reset chu kỳ full page write → WAL phình → ép checkpoint sớm hơn. Vòng xoáy. Sửa: tăng `max_wal_size` (tốn đĩa, tăng RTO) hoặc giảm lượng ghi.
 
 ---
 
-## 7. Câu hỏi Senior/Architect
+## 7. Case production
+
+Các case về WAL và khôi phục nằm ở tầng 4 và 5:
+
+- **GitLab, 31/01/2017**: WAL bị xóa trước khi secondary kịp nhận, dẫn tới một chuỗi thao tác tay và mất dữ liệu. [04-02](../04-van-hanh/04-02-backup-va-khoi-phuc.md#5-case-production).
+- **GoCardless, 2017** và **GitHub, 2018**: promote standby và cái giá của WAL chưa kịp sang. [05-02](../05-phan-tan/05-02-failover.md).
+
+**Tự đo RTO.** Thời gian recovery phụ thuộc tốc độ replay của chính máy bạn, không suy ra từ công thức được. Trên staging, lúc đang có tải ghi:
+
+```bash
+docker kill --signal=KILL ten-container && docker start ten-container
+docker logs ten-container 2>&1 | grep -E 'redo (starts|done)|ready to accept'
+```
+
+Khoảng cách giữa `redo starts` và `ready to accept connections` là phần recovery. Lặp lại ngay trước khi checkpoint kế tiếp bắt đầu để có trường hợp xấu.
+
+---
+
+## 8. Câu hỏi Senior/Architect
 
 1. PostgreSQL không có backpressure trên WAL, InnoDB có. Phân tích đánh đổi và chỉ ra kiểu sự cố tương ứng của mỗi bên.
-2. Oracle mở database trước khi rollback xong. Cơ chế nào cho phép điều đó và PostgreSQL có thể làm tương tự không? Vì sao?
+2. InnoDB và Oracle đều mở database trước khi rollback xong. Phiên mới chạm vào row của transaction dở dang thì mỗi bên xử lý thế nào? Vì sao PostgreSQL không có câu hỏi này?
 3. Vì sao replay WAL của PostgreSQL là single-threaded? Rào cản kỹ thuật là gì (gợi ý: thứ tự và phụ thuộc giữa các record)?
 4. Cho SLA: RPO = 0, RTO = 3 phút, write rate 80 MB/s WAL. Thiết kế cấu hình durability và HA cho cả ba engine, biện luận từng lựa chọn.
-5. `buffers_backend` cao trong `pg_stat_bgwriter` nghĩa là gì, vì sao đó là tín hiệu xấu, và sửa bằng cách nào?
+5. `pg_stat_io` cho thấy `client backend` ghi rất nhiều page ở context `normal`. Nghĩa là gì, vì sao đó là tín hiệu xấu, và sửa bằng cách nào?
 6. So sánh chi phí tổng của `full_page_writes` và doublewrite buffer trên workload 10k random write/s. Cái nào tệ hơn ở chiều nào?
 7. Vì sao WAL của PostgreSQL không cần mô tả cách hoàn tác còn redo của Oracle thì có undo đi kèm? Truy về trục MVCC.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- PostgreSQL 19, [WAL Configuration](https://www.postgresql.org/docs/19/wal-configuration.html), [Monitoring statistics](https://www.postgresql.org/docs/19/monitoring-stats.html)
+- MySQL 8.4, [InnoDB Recovery](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-recovery.html)

@@ -2,6 +2,9 @@
 
 > Quyết định "một connection ánh xạ thành cái gì" là quyết định *đầu tiên* mà mỗi engine phải đưa ra, và nó lan toả tới sizing, cache plan, isolation lỗi, và cả cách bạn cấu hình HikariCP.
 
+!!! info "Phiên bản"
+    Đã rà lại theo tài liệu PostgreSQL 19 ngày 2026-12-28. Hành vi `idle in transaction` và horizon đã kiểm chứng bằng `labs/database/07-horizon.sh`. PgBouncer theo changelog tới 1.26.2.
+
 ---
 
 ## 1. Khái niệm
@@ -30,8 +33,11 @@ postmaster (listener)
    ├── checkpointer
    ├── WAL writer
    ├── autovacuum launcher → autovacuum worker (fork thêm)
-   └── stats collector / logical replication launcher
+   ├── IO worker (PG18+, khi io_method = worker)
+   └── logical replication launcher
 ```
+
+(Tiến trình stats collector có trong nhiều sơ đồ cũ đã bị bỏ từ PG15; thống kê nay nằm trong shared memory.)
 
 Suy ra một loạt tính chất, tất cả đều từ một gốc "process không chia sẻ address space":
 
@@ -114,7 +120,7 @@ Công thức sizing thực dụng (từ PostgreSQL wiki, xuất phát từ mô h
 ```
 connections = ((core_count × 2) + effective_spindle_count)
 ```
-Với server 16 core + NVMe: khoảng 32–40. Không phải 200.
+`core_count` không tính siêu phân luồng, `effective_spindle_count` bằng 0 khi dữ liệu nằm gọn trong cache. Công thức sinh ra từ thời đĩa quay và nguồn của nó nói rõ chưa có phân tích cho SSD, nên hãy coi là điểm bắt đầu. Với server 16 core: thử từ khoảng 32. Không phải 200.
 
 **Đây là con số làm nhiều người không tin.** Cách thuyết phục: chạy `pgbench` với `-c` tăng dần và vẽ đồ thị TPS. Nó sẽ tăng, đạt đỉnh ở khoảng 2–3× số core, rồi đi ngang và giảm. Số liệu tự nói.
 
@@ -138,13 +144,17 @@ maxLifetime       = 1800000   # < wait_timeout của DB
 
 Cái bẫy của transaction pooling: **mọi thứ gắn với session bị vỡ**, vì transaction kế tiếp có thể rơi vào server connection khác.
 
-Bị vỡ: `SET` ở cấp session, temporary table, advisory lock cấp session, prepared statement (server-side), `LISTEN`/`NOTIFY`, sequence `currval()`.
+Bị vỡ: `SET` ở cấp session, temporary table, advisory lock cấp session, lệnh SQL `PREPARE`/`EXECUTE`, `LISTEN`, sequence `currval()`.
 
-Với pgjdbc, điều này nghĩa là phải tắt server-side prepare:
-```
-prepareThreshold=0
-```
-Không tắt → lỗi `prepared statement "S_1" does not exist` xuất hiện ngẫu nhiên dưới tải. Đây là một trong những sự cố khó chẩn đoán nhất khi đưa PgBouncer vào hệ thống đang chạy.
+**Prepared statement của driver** (mức giao thức, thứ mà pgjdbc dùng) thì tùy phiên bản PgBouncer:
+
+| PgBouncer | Hành vi ở transaction mode |
+|---|---|
+| Trước 1.21 | Lỗi ngẫu nhiên `prepared statement "S_1" does not exist`. Phải đặt `prepareThreshold=0` |
+| Từ 1.21 | Hỗ trợ khi `max_prepared_statements` khác 0 |
+| Các bản mới | `max_prepared_statements` mặc định 200, dùng được ngay |
+
+Kiểm tra bằng `SHOW VERSION` và `SHOW CONFIG` trên console của PgBouncer trước khi tắt prepare theo hướng dẫn cũ.
 
 ---
 
@@ -163,7 +173,15 @@ SELECT count(*) FILTER (WHERE state='active')   AS active,
        count(*) AS total
 FROM   pg_stat_activity;
 ```
-`idle in transaction` cao là tín hiệu đỏ: transaction đang mở mà không làm gì → giữ snapshot → chặn VACUUM.
+`idle in transaction` cao là tín hiệu đỏ, nhưng mức độ hại tùy transaction đã làm gì. Lab trên PG19:
+
+| Transaction đang mở, đã làm | Giữ gì | VACUUM dọn được dòng chết mới sinh? |
+|---|---|---|
+| `READ COMMITTED`, chỉ `SELECT` | Không giữ snapshot giữa hai câu lệnh | Có |
+| `READ COMMITTED`, đã ghi | `backend_xid` | Không |
+| `REPEATABLE READ`, chỉ `SELECT` | `backend_xmin` | Không |
+
+Cả ba đều chiếm một kết nối và giữ khóa trên các bảng đã chạm, nên `ALTER TABLE` vẫn bị chặn.
 
 ```sql
 -- Đặt lưới an toàn
@@ -210,7 +228,7 @@ SELECT server, count(*) FROM v$session GROUP BY server;
 - `maximumPoolSize == minimumIdle` trong HikariCP với DB có chi phí kết nối cao. Pool co giãn tạo churn vô ích.
 - `maxLifetime` của pool phải **nhỏ hơn** timeout phía DB (`wait_timeout`, `idle_session_timeout`), nếu không pool sẽ đưa ra connection đã chết.
 - Đặt `idle_in_transaction_session_timeout` trên PostgreSQL. Đây là lưới an toàn quan trọng nhất chống lại lỗi tầng app.
-- Với PostgreSQL + PgBouncer transaction mode: `prepareThreshold=0` trong JDBC URL, và kiểm tra lại mọi chỗ dùng temp table / advisory lock.
+- Với PostgreSQL + PgBouncer transaction mode: kiểm tra phiên bản PgBouncer hỗ trợ prepared statement (§2.5), và kiểm tra lại mọi chỗ dùng temp table / advisory lock.
 - Xem `Threads_running` (MariaDB) và `state='active'` (PG) như chỉ số tải thật; `Threads_connected` chỉ là số ghế đã đặt.
 
 ---
@@ -232,9 +250,9 @@ public void x() {
     repo.save();
 }
 ```
-Transaction sống 2 giây, giữ snapshot 2 giây. Nhân với 100 request đồng thời → VACUUM đứng, bloat tăng. Nguyên tắc: **không bao giờ gọi mạng bên trong transaction.**
+Transaction sống hơn 2 giây và giữ một kết nối suốt thời gian đó. 100 request đồng thời cần 100 kết nối mà DB hầu như không làm gì. Nếu trước lời gọi HTTP đã có lệnh ghi thì còn giữ khóa dòng và chặn VACUUM. Nguyên tắc: **không bao giờ gọi mạng bên trong transaction.**
 
-**6.4 Bật PgBouncer transaction mode mà không tắt server-side prepare**
+**6.4 Bật PgBouncer bản cũ (trước 1.21) ở transaction mode mà không tắt server-side prepare**
 Lỗi `prepared statement does not exist` xuất hiện ngẫu nhiên, tỉ lệ tăng theo tải, không tái hiện được ở staging (vì staging ít connection nên hay trúng lại đúng server connection cũ).
 
 **6.5 `maxLifetime` lớn hơn `wait_timeout` của DB**
@@ -245,7 +263,26 @@ DB đóng connection, pool không biết, ứng dụng nhận `Connection reset`
 
 ---
 
-## 7. Câu hỏi Senior/Architect
+## 7. Case production
+
+Hai case về kết nối nằm ở bài khác:
+
+- **OpenAI**: mỗi instance giới hạn 5.000 kết nối và từng bị cạn vì bão kết nối. Đặt PgBouncer cùng vùng, thời gian mở kết nối trung bình giảm từ 50 ms xuống 5 ms. Đọc ở [05-01](../05-phan-tan/05-01-replication-va-read-replica.md#6-case-production).
+- **Woowahan Brothers**: pool 10, 16 thread, mỗi việc cần hai kết nối, toàn bộ thread khóa nhau. Đọc ở [06-01](../06-application/06-01-jdbc-va-pool.md#6-case-production).
+
+**Tự kiểm tra trên hệ thống của bạn:**
+
+```sql
+SELECT application_name, state, count(*), max(now() - state_change) AS lau_nhat
+FROM   pg_stat_activity WHERE backend_type = 'client backend'
+GROUP  BY 1, 2 ORDER BY 3 DESC;
+```
+
+Nếu đa số kết nối `idle` suốt giờ cao điểm thì tổng các pool đang lớn hơn nhu cầu.
+
+---
+
+## 8. Câu hỏi Senior/Architect
 
 1. Vì sao PostgreSQL không thể resize `shared_buffers` khi đang chạy còn InnoDB thì được? Truy về quyết định process vs thread.
 2. Dùng Little's Law chứng minh vì sao tăng pool size quá ngưỡng làm giảm throughput. Ngưỡng đó phụ thuộc những đại lượng nào?
@@ -254,3 +291,13 @@ DB đóng connection, pool không biết, ứng dụng nhận `Connection reset`
 5. Thiết kế cấu hình pool cho: 12 microservice instance, mỗi cái phục vụ 300 req/s, query trung bình 8ms, DB 32 core. Trình bày cách tính, không đưa số không giải thích.
 6. Vì sao `work_mem` là per-operation chứ không per-connection? Hệ quả với sizing RAM và cách phòng ngừa an toàn.
 7. Một backend PostgreSQL segfault khiến cả cluster restart. Đây là bug hay là thiết kế có chủ đích? Biện luận cả hai phía.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- PostgreSQL 19, [Resource Consumption](https://www.postgresql.org/docs/19/runtime-config-resource.html), [Release Notes 15](https://www.postgresql.org/docs/15/release-15.html)
+- PgBouncer, [Changelog](https://www.pgbouncer.org/changelog.html), [Configuration](https://www.pgbouncer.org/config.html)
+- PostgreSQL wiki, [Number Of Database Connections](https://wiki.postgresql.org/wiki/Number_Of_Database_Connections); HikariCP, [About Pool Sizing](https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing)

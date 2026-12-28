@@ -2,6 +2,9 @@
 
 > Trục cuối cùng. Câu hỏi: *"plan được tính lại mỗi lần hay tái sử dụng, và ai được phép ghim nó?"* Câu trả lời quyết định hai tính chất trái ngược: throughput parse và khả năng dự đoán.
 
+!!! info "Phiên bản"
+    Đã rà lại theo tài liệu PostgreSQL 19 ngày 2026-12-28. PG19 thêm `pg_plan_advice` và `pg_stash_advice`, nên câu "PostgreSQL không ghim được plan" không còn đúng.
+
 ---
 
 ## 1. Khái niệm
@@ -11,7 +14,7 @@
 | Cache plan | Trong session, qua prepared statement | Rất hạn chế | **Shared pool** toàn instance |
 | Tái sử dụng liên session | Không (do process model — xem [`01-01`](01-01-process-connection-model.md)) | Không | Có → **soft parse** |
 | Bind variable peeking | Custom plan 5 lần đầu, rồi cân nhắc generic | Không đáng kể | Có + Adaptive Cursor Sharing |
-| Ghim plan | `pg_hint_plan` (extension) | Optimizer hints trong SQL | **SQL Plan Management (SPM)** |
+| Ghim plan | PG19: `pg_plan_advice`, `pg_stash_advice`; trước đó `pg_hint_plan` (ngoài) | Optimizer hints trong SQL | **SQL Plan Management (SPM)** |
 | Bệnh đặc trưng | Generic plan regression sau lần thứ 6 | Ít gặp | Library cache contention; plan kẹt do peeking |
 
 Lưu ý mối liên hệ: PostgreSQL **không thể** có shared plan cache vì mỗi connection là một process riêng ([`01-01`](01-01-process-connection-model.md)). Đây không phải thiếu sót mà là hệ quả bắt buộc của trục 1.
@@ -89,12 +92,19 @@ Với prepared statement (`PREPARE`, hoặc JDBC server-side prepare sau `prepar
 ```
 Lần 1–5:  CUSTOM PLAN  — biết giá trị tham số, ước lượng chính xác
 Lần 6+ :  so avg_cost(custom) với cost(generic)
-            nếu generic không đắt hơn đáng kể → dùng GENERIC PLAN mãi mãi
+            nếu generic không đắt hơn đáng kể → dùng GENERIC PLAN cho tới khi plan bị vô hiệu
 ```
 
 Generic plan tính selectivity mà không biết giá trị → dùng ước lượng trung bình. Trên cột phân bố đều thì không sao. Trên cột lệch thì tai hại.
 
-Triệu chứng: **query nhanh 5 lần đầu rồi đột ngột chậm**. Rất khó chẩn đoán vì `EXPLAIN` chạy tay luôn cho custom plan — không tái hiện được vấn đề.
+Triệu chứng: **query nhanh 5 lần đầu rồi đột ngột chậm**. `EXPLAIN` với giá trị cụ thể không tái hiện được. Dùng một trong hai cách:
+
+```sql
+EXPLAIN (GENERIC_PLAN) SELECT * FROM orders WHERE status = $1;      -- PG16+
+SELECT queryid, generic_plan_calls, custom_plan_calls FROM pg_stat_statements;  -- PG19
+```
+
+Bước chuyển không tự động ở lần 6. Trong lab, một câu với giá trị hiếm vẫn dùng custom plan cả 7 lần, vì generic plan bị ước lượng đắt hơn. Rủi ro nằm ở chiều ngược lại: 5 lần đầu gặp toàn giá trị đắt.
 
 Điều khiển:
 ```sql
@@ -106,14 +116,16 @@ SET plan_cache_mode = 'auto';                 -- mặc định
 Trong JDBC:
 ```
 prepareThreshold=0     -- tắt server-side prepare hoàn toàn
-                       -- BẮT BUỘC khi dùng PgBouncer transaction mode
 ```
+
+Tham số này từng bắt buộc khi đi qua PgBouncer ở transaction mode. Từ PgBouncer 1.21 thì không còn, xem [01-01 §2.5](01-01-process-connection-model.md).
+
 
 Đánh đổi của `prepareThreshold=0`: mất lợi ích cache plan trong session, tốn CPU parse. Với PostgreSQL chi phí parse thấp hơn Oracle nhiều nên thường chấp nhận được.
 
-### 2.4 SQL Plan Management (Oracle) — cách duy nhất làm đúng bài toán này
+### 2.4 Ghim plan: SQL Plan Management và `pg_stash_advice`
 
-SPM là tính năng Oracle không có tương đương thực sự ở hai engine kia.
+SPM của Oracle là cơ chế đầy đủ nhất trong ba engine.
 
 ```
 Baseline = tập plan ĐÃ ĐƯỢC CHẤP NHẬN cho một SQL statement.
@@ -140,7 +152,19 @@ BEGIN
 END;
 ```
 
-PostgreSQL không có gì tương đương chính thức. `pg_hint_plan` cho phép hint nhưng là đóng băng thủ công, và hint phải nhúng vào SQL hoặc vào bảng ánh xạ.
+**PostgreSQL từ PG19** có hai module đi kèm:
+
+- `pg_plan_advice`: đọc ra "lời khuyên" mô tả một plan, và áp lại lời khuyên đó khi lập plan.
+- `pg_stash_advice`: lưu lời khuyên theo **query id**, nên không phải sửa SQL của ứng dụng.
+
+```sql
+-- cần pg_stash_advice trong shared_preload_libraries
+SELECT pg_create_advice_stash('khan_cap');
+SELECT pg_set_stashed_advice('khan_cap', 123456789, 'INDEX_SCAN(orders orders_pkey)');
+ALTER DATABASE app SET pg_stash_advice.stash_name = 'khan_cap';   -- áp cho phiên mới
+```
+
+So với SPM thì còn thiếu phần quan trọng: không tự thử plan mới rồi so sánh. Bạn ghim tay và phải tự nhớ gỡ. Plan đã cache cũng không đổi khi bạn sửa stash. Trước PG19, lựa chọn là extension ngoài `pg_hint_plan`.
 
 ### 2.5 Đánh đổi tổng thể: throughput vs predictability
 
@@ -150,12 +174,12 @@ PostgreSQL không có gì tương đương chính thức. `pg_hint_plan` cho ph�
 | Plan tươi | Không (có thể kẹt) | Có |
 | Plan đổi bất ngờ | **Có** (peeking, stats refresh, cache flush) | Ít hơn nhiều |
 | Chẩn đoán | Phức tạp (child cursor, ACS, baseline) | Đơn giản hơn |
-| Chống regression | SPM — mạnh | Gần như không có |
+| Chống regression | SPM: có quy trình thử và duyệt | Ghim tay bằng `pg_stash_advice` (PG19) |
 | Contention | Library cache mutex | Không có |
 
 Kết luận không có bên thắng: Oracle tối ưu cho **throughput ở quy mô lớn với workload lặp lại**; PostgreSQL tối ưu cho **tính dự đoán được**. Với đội ngũ nhỏ không có DBA chuyên trách, tính dự đoán thường có giá trị hơn.
 
-Đây cũng là lý do "plan tự nhiên đổi lúc 3 giờ sáng" là chuyện quen thuộc với Oracle DBA và xa lạ với PostgreSQL developer.
+Plan của PostgreSQL vẫn có thể đổi mà không ai đụng vào code: autovacuum chạy `ANALYZE`, mẫu khác, ước lượng khác. Case bên dưới là một ví dụ.
 
 ---
 
@@ -186,7 +210,7 @@ SELECT queryid, calls, mean_exec_time, stddev_exec_time,
        round(stddev_exec_time/nullif(mean_exec_time,0),2) AS cv
 FROM   pg_stat_statements WHERE calls > 100 ORDER BY cv DESC LIMIT 20;
 ```
-Hệ số biến thiên (cv) cao = plan không ổn định hoặc dữ liệu lệch. Đây là cách gần nhất PostgreSQL có để phát hiện plan instability.
+Hệ số biến thiên (cv) cao = plan không ổn định hoặc dữ liệu lệch. Đây là tín hiệu gián tiếp; PG19 bổ sung số lần chạy generic và custom plan ngay trong view này.
 
 ```sql
 -- Kiểm tra generic plan có tệ hơn không
@@ -220,13 +244,13 @@ for (Long id : ids) {
 Trên Oracle: hàng nghìn hard parse/giây, library cache mutex, CPU 100% vì parse. Sửa: `PreparedStatement` + batch, hoặc `WHERE id = ANY(?)`.
 
 **5.2 Query chậm đột ngột sau lần chạy thứ 6 (PostgreSQL)**
-Chuyển sang generic plan. Không tái hiện được bằng `EXPLAIN` thủ công.
+Chuyển sang generic plan. Xem bằng `EXPLAIN (GENERIC_PLAN)`, không phải `EXPLAIN` với giá trị cụ thể.
 
 **5.3 Plan tệ sau restart Oracle**
 Library cache trống, hard parse đầu tiên trúng một bind value không đại diện, plan kẹt. Phòng: SPM baseline cho các SQL trọng yếu.
 
 **5.4 Plan đổi sau khi gather statistics**
-Thống kê mới → cost model tính khác → plan khác → có thể tệ hơn. Đây là lý do SPM tồn tại. Trên PostgreSQL, `ANALYZE` cũng có rủi ro tương tự nhưng không có cơ chế bảo vệ.
+Thống kê mới → cost model tính khác → plan khác → có thể tệ hơn. Đây là lý do SPM tồn tại. Trên PostgreSQL, `ANALYZE` cũng có rủi ro tương tự, và không có cơ chế nào tự chặn plan mới tệ hơn.
 
 **5.5 Ghim hint vào SQL rồi quên**
 Hint đóng băng plan vĩnh viễn. Sáu tháng sau dữ liệu đổi, plan cũ trở thành tệ, nhưng không ai nhớ có hint. Nếu buộc phải hint, ghi chú lý do và ngày rà soát ngay trong SQL.
@@ -236,12 +260,29 @@ Chữa được hard parse nhưng mọi literal bị thay bằng bind → mất 
 
 ---
 
-## 6. Câu hỏi Senior/Architect
+## 6. Case production
+
+**GoCardless** gặp đúng loại sự cố của bài này: không deploy, không đổi schema, một truy vấn dưới 50 ms bỗng chậm vì `ANALYZE` tự động lấy mẫu và đoán sai `n_distinct`. Kể ở [03-01](../03-optimizer/03-01-thong-ke-va-uoc-luong.md#6-case-production).
+
+**Tự kiểm tra trên hệ thống của bạn:** lưu `queryid`, `calls`, `mean_exec_time` từ `pg_stat_statements` mỗi giờ. Khi có người báo chậm, so hai mốc sẽ biết ngay câu nào đổi hành vi và từ lúc nào. Không có lịch sử này thì chỉ còn cách đoán.
+
+---
+
+## 7. Câu hỏi Senior/Architect
 
 1. Vì sao PostgreSQL không thể có shared plan cache như Oracle? Truy về trục 1. Nếu muốn làm, phải thay đổi gì ở tầng nào?
 2. Bind peeking vừa cứu vừa giết. Phát biểu chính xác nó cứu cái gì và giết cái gì, và ACS vá được bao nhiêu phần của vấn đề.
 3. PostgreSQL chuyển sang generic plan sau lần thứ 6. Vì sao là 6? Ngưỡng này nên phụ thuộc yếu tố nào nếu được thiết kế lại?
-4. SPM cho phép plan tiến hoá có kiểm chứng, hint thì đóng băng. Thiết kế một cơ chế tương đương SPM cho PostgreSQL: cần lưu gì, ở đâu, và khó ở chỗ nào?
+4. SPM cho phép plan tiến hoá có kiểm chứng, `pg_stash_advice` thì ghim tay. Thiết kế phần còn thiếu trên nền `pg_stash_advice`: cần lưu gì, ở đâu, và khó ở chỗ nào?
 5. Một SQL trên Oracle có 12 `plan_hash_value` khác nhau trong 24 giờ. Liệt kê 4 nguyên nhân có thể và cách phân biệt.
 6. Khi nào literal tốt hơn bind variable? Đưa hai ví dụ cụ thể và biện luận bằng cardinality estimation.
 7. Đội của bạn chuyển từ Oracle sang PostgreSQL. Liệt kê những giả định về plan stability mà team sẽ mang theo và bị sai, cùng biện pháp thay thế cho từng cái.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- PostgreSQL 19, [PREPARE](https://www.postgresql.org/docs/19/sql-prepare.html), [EXPLAIN](https://www.postgresql.org/docs/19/sql-explain.html), [pg_plan_advice](https://www.postgresql.org/docs/19/pgplanadvice.html), [pg_stash_advice](https://www.postgresql.org/docs/19/pgstashadvice.html), [pg_stat_statements](https://www.postgresql.org/docs/19/pgstatstatements.html)
+- PgBouncer, [Changelog](https://www.pgbouncer.org/changelog.html)

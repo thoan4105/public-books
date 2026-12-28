@@ -1,6 +1,6 @@
 # Database: ghi chú nghiên cứu
 
-**Hiện trạng `docs/database-internals`**: 0 link nguồn. 11 bài tầng 0–1 đầy đủ, tầng 2–6 là dàn ý. MultiXact, savepoint, shard, UUIDv7, lock_timeout chỉ có ở 1 file mỗi mục. Không nhắc PostgreSQL 18 hay async I/O.
+**Đã dùng để viết xong bộ này ngày 2026-12-28.** Hiện trạng trước khi sửa: 0 link nguồn. 11 bài tầng 0–1 đầy đủ, tầng 2–6 là dàn ý. MultiXact, savepoint, shard, UUIDv7, lock_timeout chỉ có ở 1 file mỗi mục. Không nhắc PostgreSQL 18 hay async I/O.
 
 ## Case
 
@@ -24,6 +24,12 @@
     - Một primary Azure PostgreSQL, gần 50 replica nhiều vùng, PgBouncer trên Kubernetes. Nhiều sự cố cùng kiểu: cache hỏng hoặc truy vấn đắt dồn tải về DB.
 - ⚠️ **Uber, Postgres → MySQL (2016)** https://www.uber.com/en-US/blog/postgres-to-mysql-migration/
     - Theo nguồn thứ cấp: write amplification vì index trỏ thẳng tới vị trí vật lý. Dựa trên Postgres 9.2. Phản biện: https://lwn.net/Articles/696085
+
+- ✅ **GitLab, `lock_manager`, 04/2023** `[db-gitlab-lockmanager]`: khóa vượt fast-path vì bảng nhiều index. Dùng ở 02-02, link nằm trong bài.
+- ✅ **GoCardless, planner** `[db-gocardless-planner]`: `ANALYZE` đoán sai `n_distinct`, cộng `LIMIT 1`. Dùng ở 03-01.
+- ✅ **Woowahan Brothers, HikariCP, 2020** `[db-woowahan-hikari]`: mỗi việc cần hai kết nối, pool tự khóa. Bài tiếng Hàn. Dùng ở 06-01.
+- ✅ **fsync, 2018**: https://lwn.net/Articles/752063/ và https://wiki.postgresql.org/wiki/Fsync_Errors. Dùng ở 00-01.
+- ✅ **Jepsen MySQL 8.0.34**: https://jepsen.io/analyses/mysql-8.0.34. Dùng ở 00-03.
 
 ## Khoá học, tham khảo
 

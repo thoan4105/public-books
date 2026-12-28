@@ -2,6 +2,9 @@
 
 > SQL là ngôn ngữ **khai báo**: bạn nói *cái gì*, không nói *làm thế nào*. Toàn bộ khoảng cách giữa hai điều đó là công việc của optimizer. Không hiểu tầng này thì đọc `EXPLAIN` chỉ là đoán mò.
 
+!!! info "Phiên bản"
+    Đã rà lại theo tài liệu PostgreSQL 19 ngày 2026-12-28. Từ PG18, `EXPLAIN ANALYZE` tự kèm `BUFFERS`. Từ PG19, JIT tắt theo mặc định và có `pg_plan_advice`.
+
 ---
 
 ## 1. Khái niệm
@@ -67,7 +70,7 @@ PostgreSQL báo cost dạng `cost=X..Y`:
 - **X = startup cost**: chi phí trước khi trả về row **đầu tiên**
 - **Y = total cost**: chi phí để trả về **toàn bộ**
 
-Vì sao quan trọng: có `LIMIT` thì optimizer tối ưu theo *startup cost*, không có thì theo *total cost*. Hai chế độ chọn plan hoàn toàn khác nhau.
+Vì sao quan trọng: có `LIMIT` thì optimizer chỉ tính một phần chi phí, `startup + (total − startup) × số dòng cần / số dòng ước lượng`. Lấy càng ít dòng thì startup càng chi phối, và plan được chọn có thể khác hẳn.
 
 ```
 Hash Join:   startup cao (phải build hash table trước), total thấp
@@ -145,7 +148,7 @@ Cách sửa cấu trúc: extended statistics (PostgreSQL `CREATE STATISTICS`), c
 |---|---|---|---|
 | Cache plan | Chỉ trong session, qua prepared statement | Rất hạn chế | **Shared pool** toàn instance |
 | Reuse giữa session | Không | Không | Có (soft parse) |
-| Cơ chế ghim plan | Không có chính thức (`pg_hint_plan` là extension) | Optimizer hints trong SQL | **SQL Plan Baseline (SPM)** |
+| Cơ chế ghim plan | PG19: `pg_plan_advice`, `pg_stash_advice` (module đi kèm); trước đó `pg_hint_plan` là extension ngoài | Optimizer hints trong SQL | **SQL Plan Baseline (SPM)** |
 | Bind variable peeking | Generic vs custom plan, chuyển sau 5 lần | — | Peeking + Adaptive Cursor Sharing |
 
 Suy ra hai tính chất trái ngược:
@@ -168,7 +171,11 @@ Hệ quả production: query chạy nhanh 5 lần đầu rồi đột ngột ch�
 SET plan_cache_mode = 'force_custom_plan';   -- cho session/query có skew nặng
 ```
 
-Đây là hành vi rất khó chẩn đoán nếu không biết trước, vì `EXPLAIN` chạy tay luôn cho custom plan — tức là bạn không tái hiện được vấn đề.
+Hành vi này khó chẩn đoán nếu chạy `EXPLAIN` tay với giá trị cụ thể, vì khi đó bạn nhận custom plan. Từ PG16 xem được generic plan ngay với tham số `$1` để nguyên:
+
+```sql
+EXPLAIN (GENERIC_PLAN) SELECT * FROM orders WHERE status = $1;
+```
 
 ---
 
@@ -246,10 +253,10 @@ Thường không phải lỗi optimizer. Ba nguyên nhân thật, theo tần su�
 Cost là ước lượng của model. Nếu thống kê sai thì cost cũng sai một cách nhất quán — plan "rẻ" trên giấy có thể là plan tệ nhất.
 
 **6.3 `LIMIT` biến query nhanh thành thảm hoạ**
-Thêm `LIMIT 10` vào query đang chạy tốt và nó chậm gấp 1000 lần. Nguyên nhân: chuyển sang tối ưu startup cost, chọn index scan theo `ORDER BY` và quét gần hết bảng để tìm đủ 10 row khớp filter.
+Thêm `LIMIT 10` vào query đang chạy tốt và nó chậm gấp 1000 lần. Nguyên nhân: optimizer tin rằng các dòng khớp rải đều nên đi dọc index theo `ORDER BY` sẽ sớm gặp đủ 10 dòng, trong khi chúng nằm ở cuối. Số đo và cách sửa ở [03-02](../03-optimizer/03-02-chi-phi-limit-join.md#2-bẫy-limit).
 
 **6.4 Query chậm dần sau vài lần chạy (PostgreSQL)**
-Chuyển từ custom sang generic plan ở lần thứ 6. Rất khó phát hiện vì `EXPLAIN` chạy tay luôn cho custom plan.
+Chuyển từ custom sang generic plan ở lần thứ 6. `EXPLAIN` với giá trị cụ thể không cho thấy; dùng `EXPLAIN (GENERIC_PLAN)`, hoặc xem `generic_plan_calls` trong `pg_stat_statements` (PG19).
 
 **6.5 Plan tự đổi lúc 3 giờ sáng (Oracle)**
 Job thu thập thống kê tự động chạy, thống kê đổi, plan đổi, không có baseline để giữ. Đây là lý do SQL Plan Management tồn tại.
@@ -262,7 +269,15 @@ Node báo `rows=1 ... loops=50000` bị đọc thành "chỉ 1 row". Thực tế
 
 ---
 
-## 7. Câu hỏi Senior/Architect
+## 7. Case production
+
+Case của bài này là **GoCardless**: `n_distinct` bị đoán thấp hơn 100 lần, cộng với `LIMIT 1`, khiến truy vấn dưới 50 ms phải đi dọc một bảng hàng trăm triệu dòng. Kể đầy đủ ở [03-01](../03-optimizer/03-01-thong-ke-va-uoc-luong.md#6-case-production).
+
+**Tự kiểm tra trên hệ thống của bạn:** lấy 5 truy vấn có tổng thời gian cao nhất, chạy `EXPLAIN (ANALYZE, BUFFERS)`, và với mỗi node ghi lại tỷ lệ giữa dòng thật và dòng ước lượng. Node sâu nhất lệch trên 10 lần là chỗ bắt đầu.
+
+---
+
+## 8. Câu hỏi Senior/Architect
 
 1. Vì sao underestimate cardinality nguy hiểm hơn overestimate? Trả lời bằng hàm chi phí của Nested Loop và Hash Join, không bằng kinh nghiệm.
 2. Cho một plan có 6 node và nhiều node lệch estimate. Trình bày quy trình xác định node gốc và biện luận vì sao các node còn lại là hệ quả.
@@ -271,3 +286,12 @@ Node báo `rows=1 ... loops=50000` bị đọc thành "chỉ 1 row". Thực tế
 5. So sánh shared plan cache của Oracle với mô hình per-session của PostgreSQL trên 3 chiều: throughput parse, plan stability, khả năng chẩn đoán sự cố.
 6. Một query có `stddev_exec_time` gấp 8 lần `mean_exec_time`. Liệt kê 4 giả thuyết và cách phân biệt bằng dữ liệu quan sát được.
 7. Khi nào nên ghim plan (baseline/hint) và khi nào việc đó là nợ kỹ thuật? Tiêu chí quyết định là gì?
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- PostgreSQL 19, [Using EXPLAIN](https://www.postgresql.org/docs/19/using-explain.html), [EXPLAIN](https://www.postgresql.org/docs/19/sql-explain.html), [PREPARE](https://www.postgresql.org/docs/19/sql-prepare.html)
+- PostgreSQL 19, [Release Notes](https://www.postgresql.org/docs/19/release-19.html) (JIT, `pg_plan_advice`)

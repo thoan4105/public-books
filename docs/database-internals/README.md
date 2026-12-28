@@ -22,57 +22,47 @@ Bộ tài liệu học so sánh ba storage engine quan hệ, hướng tới leve
 | Layout bảng | Heap + index tách rời | Clustered index (PK *là* bảng) | Heap mặc định, IOT tuỳ chọn |
 | Dọn version chết | VACUUM (lazy, ngoài luồng) | Purge thread | Undo tự hết hạn theo retention |
 | Row lock lưu ở đâu | Trong tuple header (`xmax`) | Lock manager in-memory | ITL slot trong block header |
-| Plan stability | Không có cơ chế chính thức | Optimizer hints | SQL Plan Baseline (SPM) |
+| Plan stability | Ghim tay bằng `pg_stash_advice` (từ PG19) | Optimizer hints | SQL Plan Baseline (SPM) |
 
-## Cấu trúc thư mục
+## Nội dung
 
-```
-00-nen-tang/        Tầng 0 — nền không thuộc engine nào   [VIẾT ĐẦY ĐỦ]
-01-truc-kien-truc/  Tầng 1 — sáu trục, học so sánh         [VIẾT ĐẦY ĐỦ]
-02-index/           Tầng 2 — index internals               [KHUNG]
-03-optimizer/       Tầng 3 — optimizer & statistics        [KHUNG]
-04-van-hanh/        Tầng 4 — failure modes & observability [KHUNG]
-05-phan-tan/        Tầng 5 — replication, HA, scale-out    [KHUNG]
-06-application/     Tầng 6 — JDBC, pool, Spring            [KHUNG]
-99-on-tap/          Câu hỏi phản biện, tiêu chí tự kiểm
-```
-
-`[KHUNG]` = có dàn ý chi tiết, câu hỏi dẫn đường và danh sách observable, nhưng nội dung sẽ được viết đầy đủ khi học tới. Viết trước tất cả sẽ tạo ra tài liệu để đọc lướt, không phải để học.
-
-## Thứ tự học đề xuất
-
-| # | Nội dung | Vì sao đặt ở đây |
+| Tầng | Bài | Case production |
 |---|---|---|
-| 1 | `00-nen-tang/*` (toàn bộ) | Không có tầng này thì mọi thứ phía trên chỉ là ghi nhớ |
-| 2 | [`01-04-mvcc.md`](01-truc-kien-truc/01-04-mvcc.md) + VACUUM | Đóng vòng cung MVCC của PostgreSQL |
-| 3 | InnoDB purge, đối chiếu (2) | So sánh trực tiếp hai chiến lược dọn version |
-| 4 | Oracle undo, ITL, ORA-01555 | Hoàn tất trục MVCC cho cả ba engine |
-| 5 | [`01-05-locking-concurrency.md`](01-truc-kien-truc/01-05-locking-concurrency.md) | Nguồn gốc phần lớn deadlock production |
-| 6 | [`01-06-wal-redo-recovery.md`](01-truc-kien-truc/01-06-wal-redo-recovery.md) | Trục durability |
-| 7 | [`01-07-plan-stability.md`](01-truc-kien-truc/01-07-plan-stability.md) | Trục 7; nối sang tầng optimizer |
-| 8 | [`02-index/`](02-index/README.md), [`03-optimizer/`](03-optimizer/README.md) | Cần tầng 1 làm nền |
-| 9 | [`04-van-hanh/`](04-van-hanh/README.md) | Biến lý thuyết thành công cụ chẩn đoán |
-| 10 | [`05-phan-tan/`](05-phan-tan/README.md), [`06-application/`](06-application/README.md) | Tầng ngoài cùng |
+| 0. Nền tảng | [00-01 Storage & IO](00-nen-tang/00-01-storage-io-reality.md) | PostgreSQL và `fsync`, 2018 |
+| | [00-02 Durability, WAL](00-nen-tang/00-02-durability-wal.md) | Dẫn sang bài khác |
+| | [00-03 Transaction và isolation](00-nen-tang/00-03-transaction-theory.md) | Jepsen: MySQL 8.0.34, PostgreSQL 12.3 |
+| | [00-04 Từ SQL tới plan](00-nen-tang/00-04-sql-to-plan.md) | Dẫn sang bài khác |
+| 1. Trục kiến trúc | [01-01 Process và connection](01-truc-kien-truc/01-01-process-connection-model.md) | Dẫn sang bài khác |
+| | [01-02 Memory](01-truc-kien-truc/01-02-memory-architecture.md) | Không có case công khai đủ tốt |
+| | [01-03 Page, tuple, HOT](01-truc-kien-truc/01-03-page-tuple-layout.md) | Uber 2016 (qua LWN) |
+| | [01-04 MVCC, VACUUM](01-truc-kien-truc/01-04-mvcc.md) | Sentry 2015, GitLab 2021 |
+| | [01-05 Locking](01-truc-kien-truc/01-05-locking-concurrency.md) | Metronome 2025 |
+| | [01-06 WAL/redo, recovery](01-truc-kien-truc/01-06-wal-redo-recovery.md) | Dẫn sang bài khác |
+| | [01-07 Plan stability](01-truc-kien-truc/01-07-plan-stability.md) | Dẫn sang bài khác |
+| 2. Index | [02-01](02-index/02-01-btree-ben-trong.md), [02-02](02-index/02-02-chon-index.md) | GitLab 2023 |
+| 3. Optimizer | [03-01](03-optimizer/03-01-thong-ke-va-uoc-luong.md), [03-02](03-optimizer/03-02-chi-phi-limit-join.md) | GoCardless |
+| 4. Vận hành | [04-01](04-van-hanh/04-01-chan-doan-va-canh-bao.md), [04-02](04-van-hanh/04-02-backup-va-khoi-phuc.md) | GitLab 2017 |
+| 5. Phân tán | [05-01](05-phan-tan/05-01-replication-va-read-replica.md), [05-02](05-phan-tan/05-02-failover.md), [05-03](05-phan-tan/05-03-sharding.md) | OpenAI, GitHub 2018, GoCardless 2017, Notion, Figma |
+| 6. Ứng dụng | [06-01](06-application/06-01-jdbc-va-pool.md), [06-02](06-application/06-02-spring-va-orm.md) | Woowahan Brothers 2020 |
+| Lab | [07 Tự gây lỗi và quan sát](07-lab.md) | |
 
-## Cách dùng mỗi file
+Tầng 2–6 lấy PostgreSQL làm chính, chỉ nhắc InnoDB và Oracle khi khác biệt làm đổi quyết định. Số đo đều từ PostgreSQL 19.
 
-Mỗi file theo 7 tầng cố định:
+## Nên đọc gì trước
 
-1. Khái niệm
-2. Cơ chế hoạt động
-3. Ví dụ / observable
-4. Trade-off
-5. Best practices
-6. Lỗi thường gặp trong production
-7. Câu hỏi Senior/Architect
-
-Đọc mục 7 **trước**. Nếu trả lời được hết thì bỏ qua file. Nếu không, đọc từ đầu và quay lại mục 7 để tự kiểm.
+| Bạn đang | Đọc |
+|---|---|
+| Có truy vấn chậm | [04-01](04-van-hanh/04-01-chan-doan-va-canh-bao.md) → [03-02](03-optimizer/03-02-chi-phi-limit-join.md) → [02-02](02-index/02-02-chon-index.md) |
+| Viết dịch vụ Spring | [06-01](06-application/06-01-jdbc-va-pool.md), [06-02](06-application/06-02-spring-va-orm.md), [00-03](00-nen-tang/00-03-transaction-theory.md) |
+| Sắp chạy migration trên bảng lớn | [01-05](01-truc-kien-truc/01-05-locking-concurrency.md), rồi lab 2 |
+| Nhận vận hành một cụm có sẵn | [04-02](04-van-hanh/04-02-backup-va-khoi-phuc.md), [04-01](04-van-hanh/04-01-chan-doan-va-canh-bao.md), [01-04](01-truc-kien-truc/01-04-mvcc.md) |
+| Học bài bản | Theo thứ tự tầng 0 → 6. Mỗi bài đọc phần "Câu hỏi" trước; trả lời được hết thì bỏ qua bài đó |
 
 ## Những thứ cố tình KHÔNG có trong bộ này
 
 - Cú pháp DDL/admin đặc thù từng engine — tra được, không phân biệt level.
 - Checklist tuning ("set X = Y cho nhanh") — vô giá trị nếu không suy ra được từ cơ chế.
-- Benchmark số tuyệt đối giữa engine — gần như luôn sai vì workload khác nhau. Học *hình dạng* trade-off, không học con số.
+- Benchmark so sánh giữa các engine — gần như luôn sai vì workload khác nhau. Học *hình dạng* trade-off, không học con số.
 - Exadata / RAC chi tiết — hiểu ý tưởng shared-disk là đủ nếu không vận hành nó.
 - Nội dung tối ưu cho chứng chỉ.
 
