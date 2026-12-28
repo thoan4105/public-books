@@ -1,6 +1,13 @@
 # 07 — Delivery semantics và idempotency
 
-Đây là file quan trọng nhất về mặt kiến trúc. Mọi cơ chế retry, DLQ, replay ở [06](./06-chien-luoc-error-handling.md) chỉ **an toàn** khi tầng này đúng.
+Điện thoại gửi một event lên Segment. Server đã nhận, nhưng mạng đứt trước khi điện thoại kịp nhận phản hồi, nên nó gửi lại. Khoảng 0,6% event của Segment tới nơi hơn một lần theo cách này, và không cấu hình Kafka nào phát hiện được: với Kafka, đó là hai message khác nhau.
+
+Case đầy đủ ở [§9](#9-case-production).
+
+!!! info "Phiên bản"
+    Đối chiếu với Kafka 4.4 ngày 2026-12-28. Các đoạn SQL đã chạy trên PostgreSQL 17.
+
+Đây là bài quan trọng nhất về mặt kiến trúc. Mọi cơ chế retry, DLQ, replay ở [06](./06-chien-luoc-error-handling.md) chỉ **an toàn** khi tầng này đúng.
 
 ---
 
@@ -22,7 +29,7 @@ process(record);   // crash ở đây → mất vĩnh viễn
 
 Không có cách nào phát hiện, không có cách nào phục hồi. Chỉ chấp nhận được với dữ liệu thực sự vứt bỏ được (metrics sampling, heartbeat).
 
-Đáng chú ý: `enable.auto.commit=true` trong nhiều tình huống **thực chất là at-most-once**, dù nhiều người tưởng nó là at-least-once.
+Đáng chú ý: `enable.auto.commit=true` là at-least-once khi xử lý tuần tự, nhưng **thành at-most-once** khi bạn đẩy việc sang thread khác hoặc đóng consumer lúc batch còn dở. Kết quả chạy thử ở [01 §4](./01-phan-loai-failure-modes.md).
 
 ---
 
@@ -62,7 +69,7 @@ Kết quả: khách hàng bị trừ tiền hai lần. Kafka transaction không 
 
 | Chi phí | Chi tiết |
 |---|---|
-| Throughput giảm | Mỗi transaction cần ≥ 2 round-trip tới TransactionCoordinator |
+| Throughput giảm | Mỗi transaction thêm các lượt gọi tới TransactionCoordinator và bản ghi điều khiển ở từng partition |
 | Latency tăng | Consumer `read_committed` phải chờ tới LSO |
 | Rủi ro hanging transaction | Producer chết ⇒ chặn cả partition, xem [03 §1](./03-broker-side.md) |
 | Vận hành phức tạp | `transactional.id` phải ổn định và duy nhất |
@@ -105,20 +112,31 @@ Không phải "có thể", mà là "chắc chắn". Các nguồn duplicate khôn
 
 ```sql
 CREATE TABLE processed_events (
-    event_id     UUID PRIMARY KEY,
+    event_id       UUID NOT NULL,
     consumer_group TEXT NOT NULL,
-    processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (event_id, consumer_group)
-);
-CREATE INDEX ON processed_events (processed_at);   -- phục vụ cleanup
+    event_date     DATE NOT NULL,      -- ngày TẠO event, lấy từ chính event
+    processed_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (event_id, consumer_group, event_date)
+) PARTITION BY RANGE (event_date);
+
+CREATE TABLE processed_events_2026_12 PARTITION OF processed_events
+    FOR VALUES FROM ('2026-12-01') TO ('2027-01-01');
 ```
 
 ```java
 @Transactional
 public void process(OrderEvent event) {
-    try {
-        processedEventRepository.insert(event.getEventId(), GROUP_ID);
-    } catch (DuplicateKeyException e) {
+    int inserted = jdbc.sql("""
+            INSERT INTO processed_events (event_id, consumer_group, event_date)
+            VALUES (:id, :group, :date)
+            ON CONFLICT DO NOTHING
+            """)
+        .param("id", event.eventId())
+        .param("group", GROUP_ID)
+        .param("date", event.createdDate())
+        .update();
+
+    if (inserted == 0) {
         meterRegistry.counter("event.duplicate.skipped").increment();
         return;   // đã xử lý rồi
     }
@@ -126,11 +144,17 @@ public void process(OrderEvent event) {
 }
 ```
 
+**Đừng bắt `DuplicateKeyException` rồi chạy tiếp.** Trên PostgreSQL, một câu lệnh lỗi làm hỏng cả transaction: mọi câu sau đó nhận `current transaction is aborted`. `ON CONFLICT DO NOTHING` không sinh lỗi nên transaction vẫn dùng được.
+
 Điểm then chốt: **insert và business logic phải nằm trong cùng một transaction DB.** Nếu tách ra, bạn tạo ra một dual-write mới.
 
 Vì sao phải có cột `consumer_group`: cùng một event có thể được nhiều group xử lý (order-service, notification-service, analytics). Không có cột này, group thứ hai sẽ bị coi là duplicate.
 
-**Cleanup**: bảng này phình rất nhanh. Cần partition theo ngày (PostgreSQL declarative partitioning) và drop partition cũ, thay vì `DELETE` — `DELETE` hàng triệu row tạo bloat và vacuum pressure.
+**Cleanup**: bảng này phình rất nhanh. Chia partition theo thời gian rồi drop partition cũ, thay vì `DELETE` hàng triệu row gây bloat.
+
+PostgreSQL bắt buộc cột chia partition phải nằm trong primary key, và đây là chỗ dễ sai. Nếu chia theo `processed_at`, một event được xử lý lại vào tháng sau sẽ rơi vào partition khác và **lọt qua** kiểm tra trùng. Vì vậy ở trên dùng `event_date` lấy từ event: cùng một event luôn có cùng ngày, dù xử lý lúc nào.
+
+Giữ partition lâu hơn khoảng thời gian dài nhất mà một event có thể quay lại, gồm cả retention của DLT.
 
 ### 4.2. Idempotency tự nhiên qua thiết kế thao tác
 
@@ -150,16 +174,20 @@ Cách rẻ nhất: làm cho thao tác vốn dĩ idempotent, không cần bảng 
 public void handle(OrderShipped event) {
     Order order = repo.findByIdForUpdate(event.getOrderId());
 
-    // Transition không hợp lệ ⇒ bỏ qua, không cần bảng processed_events
+    if (order.getStatus().isAtOrAfter(OrderStatus.SHIPPED)) {
+        return;                                  // trùng: đã qua bước này rồi
+    }
     if (order.getStatus() != OrderStatus.PAID) {
-        log.info("Bỏ qua: order {} đang ở {}", order.getId(), order.getStatus());
-        return;
+        // Tới sớm: OrderPaid chưa được xử lý. KHÔNG được bỏ qua
+        throw new EventArrivedTooEarlyException(order.getId(), order.getStatus());
     }
     order.setStatus(OrderStatus.SHIPPED);
 }
 ```
 
-Ưu điểm lớn: nó xử lý **cả duplicate lẫn out-of-order** cùng lúc. Đây là lý do state machine explicit đáng đầu tư trong hệ thống event-driven, dù ban đầu trông có vẻ thừa.
+Phải phân biệt hai trường hợp. Nếu gộp thành "sai trạng thái thì bỏ qua", event tới **sớm** sẽ bị vứt đi, và đơn hàng kẹt ở `PAID` mãi mãi. Exception ở trên cần được retry, hoặc lưu event lại chờ.
+
+Ưu điểm lớn: nó nhận ra **cả duplicate lẫn out-of-order**. Đây là lý do state machine explicit đáng đầu tư trong hệ thống event-driven, dù ban đầu trông có vẻ thừa.
 
 ### 4.4. Optimistic locking bằng version
 
@@ -213,30 +241,34 @@ Redis chỉ nên dùng làm **lớp lọc nhanh phía trước** (giảm tải c
 
 Khó nhất là khi side effect **không thể rollback**: gửi email, gọi payment gateway, push notification.
 
-### Mẫu: two-phase với intent record
+### Mẫu: ghi ý định trước, thực hiện sau
 
 ```java
 @Transactional
 public void handle(PaymentRequested event) {
-    // Phase 1: ghi intent trong cùng transaction — nguyên tử, có thể rollback
-    var intent = paymentIntentRepo.insertIfAbsent(
-        event.getEventId(), event.getAmount(), Status.PENDING);
-    if (intent == null) return;   // đã có → duplicate
+    // Bước 1: chỉ ghi ý định, ON CONFLICT DO NOTHING theo eventId
+    paymentIntentRepo.insertIfAbsent(event.getEventId(), event.getAmount(), PENDING);
 }
 
-// Phase 2: chạy sau khi transaction commit
-@TransactionalEventListener(phase = AFTER_COMMIT)
-public void executePayment(PaymentIntentCreated e) {
-    // Dùng eventId làm idempotency key của gateway
-    gateway.charge(e.getAmount(), /* Idempotency-Key */ e.getEventId());
-    paymentIntentRepo.markCompleted(e.getEventId());
+// Bước 2: worker riêng, vừa là đường chạy chính vừa là đường phục hồi
+@Scheduled(fixedDelay = 500)
+public void executePending() {
+    // claimBatch: UPDATE ... SET locked_until = now() + interval '1 minute'
+    //             WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED) RETURNING *
+    for (var intent : paymentIntentRepo.claimBatch(50)) {
+        // eventId làm idempotency key: gọi lại lần hai không trừ tiền hai lần
+        gateway.charge(intent.amount(), /* Idempotency-Key */ intent.eventId());
+        paymentIntentRepo.markCompleted(intent.eventId());
+    }
 }
 ```
+
+Hay gặp cách gọi gateway trong `@TransactionalEventListener(AFTER_COMMIT)`. Cách đó nhanh hơn, nhưng process chết ngay sau commit thì không ai gọi nữa, nên đằng nào cũng cần worker quét lại. Dùng luôn worker thì chỉ có một đường để kiểm thử.
 
 Hai điểm cần nắm:
 
 1. **`Idempotency-Key` phía provider**: Stripe, Adyen, hầu hết payment gateway hiện đại đều hỗ trợ. Nếu downstream **không** hỗ trợ, bạn không thể đạt exactly-once — chỉ có thể giảm xác suất và có cơ chế đối soát.
-2. **Intent record ở trạng thái PENDING quá lâu** = dấu hiệu crash giữa phase 1 và phase 2. Cần một reconciliation job quét PENDING cũ và quyết định (query gateway hoặc retry).
+2. **Idempotency key của provider có hạn dùng.** Intent còn PENDING lâu hơn hạn đó thì phải hỏi trạng thái giao dịch trước khi gọi lại. Alert khi có intent PENDING quá lâu.
 
 ---
 
@@ -255,7 +287,7 @@ WHERE o.created_at < now() - interval '10 minutes'
 ORDER BY o.created_at;
 ```
 
-Chạy job này mỗi 5 phút và alert khi có kết quả. Đây là **cách duy nhất** phát hiện loại C và D một cách chủ động — vì Kafka không có metric nào cho việc này.
+Chạy job này mỗi 5 phút và alert khi có kết quả. Đây là cách trực tiếp nhất để chủ động phát hiện loại C và D, vì Kafka không có metric nào cho việc này.
 
 Với hệ thống nghiêm túc, reconciliation không phải là thứ "nice to have". Nó là lớp bảo vệ cuối cùng khi mọi thứ khác đã thất bại.
 
@@ -265,7 +297,7 @@ Với hệ thống nghiêm túc, reconciliation không phải là thứ "nice to
 
 - [ ] `enable.auto.commit=false`
 - [ ] Mỗi event có `eventId` ổn định do **producer** sinh (không phải consumer)
-- [ ] Bảng idempotency có `(event_id, consumer_group)` làm PK
+- [ ] PK của bảng idempotency có `event_id` và `consumer_group`; nếu chia partition thì theo ngày **tạo** event
 - [ ] Insert idempotency + business logic trong **cùng một transaction**
 - [ ] Bảng idempotency được partition và cleanup định kỳ
 - [ ] Side effect ra ngoài dùng idempotency key của provider
@@ -273,5 +305,41 @@ Với hệ thống nghiêm túc, reconciliation không phải là thứ "nice to
 - [ ] Đã test: replay 1000 message từ DLQ, kết quả nghiệp vụ không đổi
 
 ---
+
+## 9. Case production
+
+### Segment: khử trùng 200 tỷ message
+
+**Bối cảnh.** Segment nhận event từ SDK trên điện thoại và trình duyệt rồi chuyển tiếp. Bài viết tháng 6/2017, trong ba tháng hệ thống khử trùng đã xử lý 200 tỷ message.
+
+**Triệu chứng.** Khoảng 0,6% event tới nhiều hơn một lần trong vòng 4 tuần. Client gửi lại sau khi mất mạng, có khi cách lần đầu nhiều ngày.
+
+**Cơ chế.** Trùng lặp sinh ra **trước** Kafka nên idempotent producer hay transaction (§2) không giúp được. Chỉ có `messageId` do client sinh ra mới nhận diện được.
+
+**Cách xử lý.**
+
+- Đưa event vào Kafka với key là `messageId`. Mọi bản trùng rơi vào cùng partition, tức cùng một worker, nên **không cần khoá phân tán**.
+- Mỗi worker giữ các id đã thấy trong RocksDB trên đĩa cục bộ. Bloom filter trả lời nhanh "chưa từng thấy", là trường hợp phổ biến nhất.
+- Cách này thay cho Memcached, vốn phải giữ toàn bộ id trong bộ nhớ. Tổng cộng khoảng 60 tỷ key, 1,5 TB.
+- Ghi vào RocksDB và ghi ra Kafka không nguyên tử. Họ chọn **topic đầu ra làm nguồn chân lý**: khi khởi động lại, worker đọc topic đầu ra để cập nhật lại RocksDB.
+- Cửa sổ khử trùng giới hạn theo **dung lượng**, không theo thời gian. Nếu cửa sổ tụt dưới 24 giờ thì gọi người trực.
+
+**Áp vào hệ thống của bạn.**
+
+- `eventId` phải do **nơi sinh ra sự kiện** tạo, và giữ nguyên khi gửi lại. Tạo ở API gateway thì mỗi lần client gửi lại là một id mới.
+- Có một database quan hệ và lượng event vừa phải thì bảng `processed_events` (§4.1) đơn giản hơn nhiều. Mô hình của Segment hợp khi lượng id quá lớn cho database.
+- Dù dùng cách nào, hãy đo **cửa sổ khử trùng thực tế** (id cũ nhất còn giữ là bao lâu) và alert khi nó ngắn hơn thời gian gửi lại dài nhất.
+
+**Giới hạn.** Trùng lặp đến ngoài cửa sổ vẫn lọt. Tiêu đề bài gốc nói "exactly once", nhưng phạm vi thật là khử trùng trong một cửa sổ hữu hạn.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- Segment: [Delivering Billions of Messages Exactly Once](https://www.twilio.com/en-us/blog/insights/exactly-once-delivery)
+- PostgreSQL: [Table Partitioning](https://www.postgresql.org/docs/current/ddl-partitioning.html) — giới hạn của primary key trên bảng chia partition
+- PostgreSQL: [INSERT ... ON CONFLICT](https://www.postgresql.org/docs/current/sql-insert.html)
 
 ➡️ Tiếp theo: [08 — Transactional Outbox và CDC](./08-transactional-outbox-va-cdc.md)

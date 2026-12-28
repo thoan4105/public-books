@@ -12,7 +12,7 @@ Phụ lục này trả lời câu hỏi mà người bảo trì nào cũng sẽ 
 
 | Nội dung | Ở đâu | Vì sao dễ lỗi thời | Kiểm tra lại khi |
 |---|---|---|---|
-| Kafka share group: DLQ (KIP-1191), client ngoài Java | 1, 10 (10.2.6, 10.4), 12, 15 | Kafka 4.4 dự kiến có DLQ; librdkafka share consumer đang preview | Kafka 4.4 phát hành; librdkafka GA share consumer |
+| Kafka share group: DLQ (KIP-1191), client ngoài Java | 1, 10 (10.2.6, 10.4), 12, 15 | DLQ có từ Kafka 4.4 (10/2026), đã cập nhật ngày 2026-12-28; librdkafka share consumer: preview tính tới 2.15 | librdkafka GA share consumer |
 | Delay native cho quorum queue | 6 (6.2.5), 10 (10.2.4) | README plugin cũ nói dự kiến ở 4.4+ | RabbitMQ 4.4 phát hành |
 | Ngữ nghĩa delivery count (nack vs reject), delayed retry | 3, 4, 5, 6 | Mới đổi ở 4.3 | Mỗi bản minor |
 | Hành vi consumer timeout trên AMQP 0-9-1 | 5 (5.2.5) | Hai nguồn chính thức đang mâu thuẫn | Khi docs "Consumers" được cập nhật cho 4.3+ |

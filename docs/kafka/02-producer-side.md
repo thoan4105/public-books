@@ -1,5 +1,12 @@
 # 02 — Producer side: message chưa từng tồn tại
 
+Cụm Kafka chính của Allegro trả lời produce request với trung vị vài mili giây, nhưng p999 lên tới 3 giây. CPU, mạng và bản thân Kafka đều không cho thấy điều gì bất thường. Nguyên nhân nằm ở nơi ít ai nhìn: journal của filesystem.
+
+Bài này đi từ lời gọi `send()` tới lúc broker xác nhận, tức những chỗ message có thể biến mất hoặc kẹt lại. Case ở [§8](#8-case-production).
+
+!!! info "Phiên bản"
+    Đối chiếu với tài liệu Kafka 4.4 ngày 2026-12-28.
+
 Khi debug loại **D (never arrived)**, đây là nơi phải soi. Đặc điểm chung của mọi lỗi ở tầng này: **chúng im lặng theo mặc định**.
 
 ---
@@ -72,13 +79,13 @@ try {
 |---|---|---|
 | `0` | Ngay khi ghi vào socket | Mất bất cứ lúc nào, không biết |
 | `1` | Leader ghi vào **page cache** (chưa fsync) | Leader chết trước khi replicate ⇒ mất |
-| `all` | Tất cả replica trong ISR đã ghi | Chỉ mất khi mất toàn bộ ISR |
+| `all` | Tất cả replica trong ISR đã ghi | Mất khi toàn bộ ISR hỏng trước khi kịp ghi xuống đĩa |
 
 Điểm ít người để ý: **kể cả `acks=all`, Kafka vẫn chưa fsync xuống đĩa.** Kafka đánh cược vào replication chứ không vào fsync (`log.flush.interval.messages` mặc định là vô hạn). Nghĩa là mất điện đồng thời cả 3 broker ⇒ vẫn mất. Đây là lựa chọn thiết kế có chủ ý: replication qua mạng rẻ hơn fsync rất nhiều.
 
 ### Bẫy cấu hình
 
-`acks=all` **một mình nó không đủ**. Nếu ISR co lại còn 1 replica, `acks=all` nghĩa là "1 replica đã ghi" — tức là tương đương `acks=1`.
+`acks` nằm ở producer, `min.insync.replicas` nằm ở topic. `acks=all` **một mình nó không đủ**. Nếu ISR co lại còn 1 replica, `acks=all` nghĩa là "1 replica đã ghi" — tức là tương đương `acks=1`.
 
 Phải kết hợp:
 
@@ -105,6 +112,15 @@ Công thức: `RF − minISR` = số broker được phép chết mà vẫn ghi 
 
 Khi ISR tụt dưới `min.insync.replicas`, producer nhận `NotEnoughReplicasException`. **Đây là hành vi đúng** — fail-fast thay vì mất dữ liệu âm thầm. Nhưng nếu app không có outbox thì nó vẫn biến thành mất message ở tầng app. Broker làm đúng việc của nó; app phải làm đúng việc của app.
 
+Thử trên cụm 3 broker với topic đặt `min.insync.replicas=3`, tắt một broker:
+
+| Producer | Kết quả |
+|---|---|
+| `acks=all` | `NotEnoughReplicasException` |
+| `acks=1` | Báo **thành công**, nhưng consumer chưa thấy record cho tới khi broker thứ ba quay lại |
+
+Dòng thứ hai là vì high watermark không tiến khi ISR thấp hơn mức tối thiểu. Producer tưởng đã xong, consumer không thấy gì, lag cũng không báo. Cách tự chạy ở [lab 3](./15-lab.md).
+
 ---
 
 ## 3. `enable.idempotence` — chống duplicate ở tầng producer
@@ -113,9 +129,9 @@ Khi ISR tụt dưới `min.insync.replicas`, producer nhận `NotEnoughReplicasE
 
 Producer được gán `producer_id` (PID). Mỗi `(PID, partition)` có một sequence number tăng đơn điệu. Broker nhớ sequence cuối cùng đã nhận.
 
-- Sequence = expected + 1 ⇒ chấp nhận
-- Sequence = expected (trùng) ⇒ **bỏ qua**, trả về success (đây là chỗ chống duplicate)
-- Sequence > expected + 1 ⇒ `OutOfOrderSequenceException`
+- Sequence = số cuối + 1 ⇒ chấp nhận
+- Sequence ≤ số cuối ⇒ **đã có rồi**, không ghi thêm (đây là chỗ chống duplicate)
+- Sequence > số cuối + 1 ⇒ có lỗ hổng, trả lỗi `OutOfOrderSequenceException`
 
 Nhờ đó, retry ở tầng network không tạo bản sao trong log.
 
@@ -125,7 +141,16 @@ Idempotence này chỉ có phạm vi **trong một session của producer**. N�
 
 > Nói cách khác: `enable.idempotence=true` chống duplicate do network retry, **không** chống duplicate do app retry. Đừng nhầm hai thứ này.
 
-Từ Kafka 3.0, `enable.idempotence=true` là mặc định, kéo theo `acks=all`, `retries=Integer.MAX_VALUE`, `max.in.flight.requests.per.connection≤5`. Nếu bạn set `acks=1` thủ công cùng lúc, client sẽ ném `ConfigException` — đây là hành vi tốt, nó ép bạn phải chọn tường minh.
+Từ Kafka 3.0, `enable.idempotence=true` là mặc định, kéo theo `acks=all`, `retries=Integer.MAX_VALUE`, `max.in.flight.requests.per.connection≤5`. 
+
+Bẫy nằm ở chỗ đặt cấu hình xung đột. Kết quả chạy thử với client 4.4:
+
+| Cấu hình | Kết quả |
+|---|---|
+| `acks=1`, không nhắc tới idempotence | Producer tạo bình thường, idempotence **tắt trong im lặng** |
+| `acks=1` và `enable.idempotence=true` | `ConfigException: Must set acks to all in order to use the idempotent producer` |
+
+Vì vậy hãy **ghi rõ** `enable.idempotence=true` dù nó là mặc định: ai đó đổi `acks` thì ứng dụng sẽ báo lỗi ngay lúc khởi động.
 
 ---
 
@@ -191,7 +216,7 @@ Giảm nhẹ:
 
 Ordering trong Kafka chỉ tồn tại **trong một partition**. Nếu producer không set key:
 
-- Kafka ≥ 2.4 dùng **sticky partitioner**: gom batch vào một partition rồi đổi
+- Producer gom batch vào một partition rồi mới đổi sang partition khác (sticky, từ Kafka 2.4)
 - Message của cùng một entity nghiệp vụ rơi vào các partition khác nhau ⇒ **không có ordering**
 
 Hệ quả trong production: `OrderUpdated` được xử lý trước `OrderCreated`, gây lỗi "not found" ngẫu nhiên, tần suất thấp, không tái hiện được ở môi trường test.
@@ -210,7 +235,7 @@ enable.idempotence=true
 max.in.flight.requests.per.connection=5
 delivery.timeout.ms=120000
 request.timeout.ms=30000
-linger.ms=10                    # đánh đổi latency lấy throughput
+linger.ms=10                    # mặc định 5 từ Kafka 4.0, trước đó là 0
 compression.type=lz4
 max.block.ms=5000               # fail-fast, tránh kéo sập API
 ```
@@ -222,5 +247,77 @@ Và ở tầng app, ba thứ không thể thiếu:
 3. Outbox làm đường lui — không có nó thì hai điều trên chỉ giúp bạn biết mình đã mất gì
 
 ---
+
+## 8. Case production
+
+### 8.1 Allegro: p999 ba giây vì journal của ext4
+
+**Bối cảnh.** Sàn thương mại điện tử Allegro, bài viết tháng 3/2024. Kafka của họ nhận tới 300.000 message mỗi giây và phát ra 1 triệu message mỗi giây.
+
+**Triệu chứng.** Trung vị thời gian xử lý produce request chỉ vài mili giây, nhưng p99 tới 1 giây và p999 tới 3 giây.
+
+**Cơ chế.** Broker ghi vào page cache chứ không fsync từng record (§2), nên nhiều người cho rằng đĩa không ảnh hưởng tới latency. Nhưng lệnh ghi vẫn đi qua filesystem. Khi ext4 commit journal, một lệnh ghi có thể bị giữ lại lâu. Lệnh ghi đó đang cầm lock của partition log, nên mọi request vào cùng partition xếp hàng phía sau.
+
+p999 của lệnh ghi ở mức filesystem chưa tới 1 ms. Một lệnh ghi chậm hiếm hoi vẫn đủ tạo ra cả chuỗi request chậm.
+
+**Cách tìm.** Họ bắt gói tin để ghép từng request với response, biết request nào chậm và thuộc partition nào. Sau đó dùng eBPF đo lệnh ghi ext4 chậm và async-profiler để thấy thread nào chờ lock.
+
+**Cách xử lý.**
+
+| Phương án | p999 của produce |
+|---|---|
+| ext4 mặc định | 3 giây |
+| ext4 với `data=writeback` | 800 ms |
+| ext4 với fast commit | 500 ms |
+| XFS | Tốt nhất, số request vượt 65 ms giảm 82% |
+
+Họ chuyển toàn bộ broker sang XFS.
+
+**Áp vào hệ thống của bạn.**
+
+- Nhìn p99 và p999 của `request-latency` ở producer, không chỉ trung bình.
+- Phía broker, tách `kafka.network:type=RequestMetrics,name=TotalTimeMs,request=Produce` thành các phần. `LocalTimeMs` cao là chậm ở leader (ghi đĩa, lock); `RemoteTimeMs` cao là chờ follower.
+- Tự vận hành broker thì kiểm tra filesystem: `findmnt -T /đường/dẫn/log.dirs`.
+- Request chậm lâu hơn `max.block.ms` hoặc `delivery.timeout.ms` thì từ latency biến thành mất message (§4, §5).
+
+**Giới hạn.** Kết quả phụ thuộc kernel, loại đĩa và tải. Nếu dùng dịch vụ Kafka có quản lý, bạn thường không đổi được filesystem, nhưng vẫn dùng được cách tách latency ở trên.
+
+### 8.2 Honeycomb: đổi thư viện producer và một hệ thống đã sẵn mong manh
+
+**Bối cảnh.** Ngày 25/11/2026, dịch vụ nhận dữ liệu của Honeycomb viết bằng Go. Ngay trước đó họ bật một thư viện Kafka producer mới (Franz-go thay Sarama) bằng feature flag, sau nhiều tuần thử qua sáu môi trường. CPU mỗi lần ghi giảm khoảng 6,5%.
+
+**Triệu chứng.** Bộ nhớ của service tăng vọt, GC và tranh chấp lock nặng, pod chết hàng loạt. Lúc 14:38 UTC, 40–50% event bị từ chối.
+
+**Cơ chế.** Thư viện mới chỉ là ngòi nổ:
+
+1. Khi một batch thất bại đúng lúc sắp gửi, thư viện gửi đi bản ghi rỗng. Broker đời mới gặp `NullPointerException` và **không trả lời**, kết nối treo tới khi client bỏ cuộc.
+2. Lệnh ghi bị treo làm request dồn lại, bộ nhớ tăng, GC chạy nhiều hơn.
+3. Request dồn lại tranh nhau một read-write lock. Lock này càng đông càng chậm.
+4. Các tối ưu CPU trước đó khiến mỗi pod nhận thêm gần 55% lưu lượng mà CPU không đổi. Autoscaler dựa vào CPU nên không thấy gì.
+
+Bước 2 và 3 nuôi lẫn nhau. Tắt flag và tăng gấp ba số pod đều không cứu được: hệ thống đã ở trạng thái **metastable**, tức vẫn hỏng dù nguyên nhân ban đầu đã được gỡ.
+
+**Cách xử lý.** Chặn toàn bộ traffic trong 10 phút để các pod khởi động lại cùng nhau, rồi mở lại. Sau đó họ cho autoscale sớm hơn, thay loại lock và thêm cảnh báo theo lưu lượng trên mỗi pod.
+
+**Áp vào hệ thống của bạn.**
+
+- Alert theo buffer của producer: `kafka_producer_buffer_available_bytes` giảm dần, `kafka_producer_bufferpool_wait_ratio` khác 0.
+- Đặt `max.block.ms` thấp (§5) để request thất bại nhanh thay vì dồn lại trong bộ nhớ.
+- Autoscale theo CPU thì sau mỗi lần tối ưu CPU phải xem lại ngưỡng. Theo dõi thêm số request đang xử lý trên mỗi pod.
+- Chuẩn bị sẵn cách chặn traffic tạm thời. Lúc hệ thống đã metastable, thêm máy thường không đủ.
+- Đặt **trước** tiêu chí quay lui khi bật thay đổi. Báo cáo ghi nhận rằng thử nghiệm càng kỹ, người ta càng ngại tắt đi.
+
+**Giới hạn.** Service viết bằng Go với thư viện khác client Java, nên lỗi bản ghi rỗng không áp dụng trực tiếp. Chính Honeycomb cho rằng tắt flag sớm hơn cũng không ngăn được sự cố, vì các điều kiện khác đã có sẵn.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- Allegro: [Unlocking Kafka's Potential: Tackling Tail Latency with eBPF](https://blog.allegro.tech/2024/03/kafka-performance-analysis.html)
+- Honeycomb: [Incident report: ingestion outage](https://www.honeycomb.io/blog/incident-report-ingestion-outage)
+- Apache Kafka 4.4: [Producer configs](https://kafka.apache.org/44/configuration/producer-configs/) — `linger.ms`, `enable.idempotence`, `buffer.memory`
+- Apache Kafka 4.4: [Monitoring](https://kafka.apache.org/44/operations/monitoring/) — các thành phần của `RequestMetrics`
 
 ➡️ Tiếp theo: [03 — Broker side](./03-broker-side.md)

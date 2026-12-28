@@ -134,6 +134,8 @@ nav:
       - "11. Config reference cho production": kafka/11-config-reference-production.md
       - "12. Câu hỏi Senior/Architect": kafka/12-cau-hoi-senior-architect.md
       - "13. Roadmap": kafka/13-roadmap-tiep-theo.md
+      - "14. Share group": kafka/14-share-groups.md
+      - "15. Lab": kafka/15-lab.md
     - "RabbitMQ chuyên sâu":
       - "Giới thiệu": rabbitmq-deep-dive/README.md
       - "0. Tổng quan": rabbitmq-deep-dive/00-overview.md

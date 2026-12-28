@@ -2,9 +2,12 @@
 
 ## 1. Vấn đề với câu hỏi "message không được xử lý"
 
+!!! info "Phiên bản"
+    Lệnh trong bài đã đối chiếu với Kafka 4.4 ngày 2026-12-28.
+
 Đây là mô tả **triệu chứng**, không phải nguyên nhân — và nó gộp chung nhiều tình huống có bản chất ngược nhau. Bắt đầu debug từ câu hỏi này thì gần như chắc chắn sẽ đi lòng vòng.
 
-Sai lầm chẩn đoán phổ biến nhất mà tôi thấy trong production:
+Một sai lầm chẩn đoán rất dễ mắc:
 
 > Mở `kafka-consumer-groups.sh --describe`, thấy `LAG = 0`, kết luận "Kafka ổn, chắc lỗi ở chỗ khác".
 
@@ -75,8 +78,9 @@ kafka-console-consumer.sh --bootstrap-server $BS \
   --partition 3 \
   --offset 158200 \
   --max-messages 5 \
-  --property print.key=true \
-  --property print.timestamp=true
+  --formatter-property print.key=true \
+  --formatter-property print.timestamp=true
+# Kafka < 4.2: dùng --property thay cho --formatter-property
 ```
 
 | Kết quả | Kết luận | Đọc tiếp file |
@@ -122,19 +126,44 @@ WHERE created_at BETWEEN ? AND ? AND aggregate_type = 'ORDER';
 
 ```bash
 # Đếm record thực tế trong topic trong cùng khoảng thời gian
-kafka-run-class.sh kafka.tools.GetOffsetShell \
-  --bootstrap-server $BS --topic orders --time <timestamp_ms>
+# Chạy hai lần, với mốc đầu và mốc cuối khoảng thời gian, rồi lấy hiệu từng partition
+kafka-get-offsets.sh --bootstrap-server $BS --topic orders --time <timestamp_ms>
 ```
 
-Chênh lệch giữa hai con số này là bằng chứng cứng cho loại D (never arrived). Nếu hai con số khớp mà DB downstream vẫn thiếu, đó là loại C (skipped).
+Topic thiếu so với outbox là dấu hiệu mạnh của loại D (never arrived). Nếu hai con số khớp mà DB downstream vẫn thiếu, đó là loại C (skipped).
+
+Hiệu offset chỉ là **ước lượng**: topic dùng transaction có thêm bản ghi điều khiển chiếm offset, topic compact thì đã mất bớt record, còn producer gửi lại thì đếm dư. Khi cần kết luận chắc chắn, đối chiếu theo `event_id` như ở [07 §7](./07-delivery-semantics-va-idempotency.md).
 
 ## 6. Nguyên tắc vận hành rút ra
 
 1. **Không bao giờ tin một metric duy nhất.** Lag, throughput, error rate, và số lượng nghiệp vụ phải được đối chiếu chéo.
 2. **Phân loại trước, sửa sau.** 5 phút phân loại tiết kiệm 2 giờ sửa nhầm chỗ.
 3. **Mọi thao tác trong listener phải có trần thời gian cứng.** Đây không phải best practice, đây là điều kiện tồn tại — xem [04 §1](./04-consumer-side.md).
-4. **Kafka hiếm khi là thủ phạm.** Trước khi nghi ngờ broker, hãy nghi ngờ code của mình và downstream.
+4. **Nghi ngờ code của mình và downstream trước khi nghi ngờ broker.** Nhưng đừng loại trừ broker: [case Allegro](./02-producer-side.md#8-case-production) có gốc rễ ở tận filesystem.
 
 ---
+
+## 7. Framework này áp vào sự cố thật ra sao
+
+Các case trong bộ tài liệu, xếp theo câu hỏi đã giúp tìm ra nguyên nhân:
+
+| Sự cố | Dấu hiệu ban đầu dễ đánh lừa | Câu hỏi tách được vấn đề | Đọc |
+|---|---|---|---|
+| trivago | CPU 10%, thread rảnh, lag vẫn tăng | Consumer đang *chờ* gì? | [04 §10](./04-consumer-side.md#10-case-production) |
+| Cloudflare | Health check xanh, không xử lý gì | Offset có *tiến* không? | [10 §9](./10-observability-va-runbook.md#9-case-production) |
+| Very Good Security | Thêm consumer thì chậm hơn | Group có ổn định không? | [09 §8](./09-rebalance-protocol.md#8-case-production) |
+| Slack | DB đã hồi phục, hàng đợi vẫn kẹt | Chỗ nào đầy *sau* DB? | [05 §8](./05-downstream-va-ha-tang.md#8-case-production) |
+| Allegro | Trung vị vài ms, p999 tới 3 giây | Request chậm nằm ở broker hay client? | [02 §8](./02-producer-side.md#8-case-production) |
+
+Muốn luyện cách phân loại, làm các kịch bản ở [bài lab](./15-lab.md): mỗi kịch bản cho thấy một kiểu dấu hiệu khác nhau trên cùng lệnh `--describe`.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- Apache Kafka 4.4: [Upgrading](https://kafka.apache.org/44/getting-started/upgrade/) — các tham số dòng lệnh bị thay thế
+- Apache Kafka 4.4: [Consumer configs](https://kafka.apache.org/44/configuration/consumer-configs/)
 
 ➡️ Tiếp theo: [01 — Phân loại failure modes](./01-phan-loai-failure-modes.md)

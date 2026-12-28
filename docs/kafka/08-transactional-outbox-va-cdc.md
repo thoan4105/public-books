@@ -1,6 +1,11 @@
 # 08 — Transactional Outbox và CDC
 
-> Đây là điểm phân biệt rõ ràng nhất giữa hệ thống được thiết kế bởi Senior và bởi Middle. Và là câu hỏi hầu như luôn xuất hiện ở vòng system design cấp Staff.
+Shopify có một công cụ cứ mỗi giờ lại truy vấn các bảng xem có gì mới. Nó bỏ sót mọi row bị xoá hẳn, và không thấy những trạng thái chỉ tồn tại giữa hai lần truy vấn. Họ chuyển sang đọc thẳng log của database trên hơn 100 shard MySQL.
+
+Bài này nói về hai kỹ thuật để database và Kafka không lệch nhau: outbox và CDC. Case ở [§8](#8-case-production).
+
+!!! info "Phiên bản"
+    Đối chiếu với tài liệu Debezium (stable) ngày 2026-12-28. Các câu SQL đã chạy trên PostgreSQL 17.
 
 ---
 
@@ -33,7 +38,7 @@ Kịch bản 4 tinh vi hơn: `send()` là async và đưa record vào buffer nga
 
 | Vấn đề của 2PC | Chi tiết |
 |---|---|
-| Kafka **không hỗ trợ XA** | Kafka transaction không phải XA resource |
+| Kafka **không hỗ trợ XA** | Kafka transaction không phải XA resource. KIP-939 đang bàn cách cho Kafka tham gia 2PC |
 | Coordinator là SPOF | Coordinator chết ⇒ resource bị khoá |
 | Blocking protocol | Participant phải giữ lock tới khi có quyết định |
 | Throughput sụp | Nhiều round-trip, lock giữ lâu |
@@ -62,7 +67,7 @@ Kịch bản 4 tinh vi hơn: `send()` là async và đưa record vào buffer nga
      └──────────────────┘
 ```
 
-Event trở thành **một phần state của DB**, được bảo vệ bởi cùng transaction. Việc publish sang Kafka trở thành một thao tác **có thể retry vô hạn** mà không mất mát, vì nguồn chân lý nằm trong DB.
+Event trở thành **một phần state của DB**, được bảo vệ bởi cùng transaction. Việc publish sang Kafka trở thành một thao tác **retry được tới khi thành công**, vì nguồn chân lý nằm trong DB.
 
 ### Schema
 
@@ -139,13 +144,37 @@ FOR UPDATE SKIP LOCKED;
 **Cảnh báo về ordering**: `SKIP LOCKED` cho phép instance B publish event id=150 trước khi instance A publish event id=100. Nếu cần ordering theo aggregate, phải khoá theo `aggregate_id`:
 
 ```sql
--- Chỉ lấy event thuộc các aggregate chưa bị instance khác giữ
-SELECT DISTINCT ON (aggregate_id) *
-FROM outbox_events
-WHERE published_at IS NULL
-ORDER BY aggregate_id, id
+-- SAI: PostgreSQL báo "FOR UPDATE is not allowed with DISTINCT clause"
+SELECT DISTINCT ON (aggregate_id) * FROM outbox_events
+WHERE published_at IS NULL ORDER BY aggregate_id, id
 FOR UPDATE SKIP LOCKED;
 ```
+
+Cách chạy được là chia aggregate thành một số **shard** cố định và khoá theo shard:
+
+```sql
+CREATE TABLE outbox_shard (shard INT PRIMARY KEY);
+INSERT INTO outbox_shard SELECT generate_series(0, 15);
+```
+
+```sql
+-- Relay lặp qua từng shard 0..15, mỗi shard một transaction ngắn
+BEGIN;
+SELECT shard FROM outbox_shard WHERE shard = :s FOR UPDATE SKIP LOCKED;
+-- Không có row trả về: instance khác đang giữ shard này → chuyển shard kế tiếp
+
+SELECT * FROM outbox_events
+WHERE published_at IS NULL
+  AND mod(abs(hashtext(aggregate_id)::bigint), 16) = :s
+ORDER BY id
+LIMIT 100;
+-- publish, rồi UPDATE published_at
+COMMIT;
+```
+
+Mọi event của một aggregate luôn thuộc cùng shard, và mỗi lúc chỉ một instance giữ shard đó, nên thứ tự được giữ. Instance khác vẫn chạy song song trên các shard còn lại.
+
+`id` tăng dần chỉ phản ánh đúng thứ tự khi các transaction ghi cùng aggregate **không chạy chồng nhau**. Khoá row của aggregate trước khi ghi outbox (`SELECT ... FOR UPDATE` hoặc optimistic lock) để bảo đảm điều này.
 
 ### 3.2. CDC với Debezium — cách tôi ưu tiên
 
@@ -168,9 +197,12 @@ Cấu hình với Outbox Event Router:
   "transforms.outbox.route.by.field": "aggregate_type",
   "transforms.outbox.table.field.event.key": "aggregate_id",
   "transforms.outbox.table.field.event.payload": "payload",
+  "transforms.outbox.table.field.event.id": "event_id",
   "transforms.outbox.table.fields.additional.placement": "event_type:header"
 }
 ```
+
+Các dòng `table.field.*` là bắt buộc với schema ở §2, vì tên cột mặc định của Debezium khác (`id`, `aggregateid`, `aggregatetype`). Topic đích mặc định có dạng `outbox.event.<aggregate_type>`.
 
 ---
 
@@ -178,7 +210,7 @@ Cấu hình với Outbox Event Router:
 
 | Tiêu chí | Polling | CDC (Debezium) |
 |---|---|---|
-| Độ trễ | 100ms – vài giây (theo interval) | ~10–100ms |
+| Độ trễ | Phụ thuộc chu kỳ polling | Thường thấp hơn, vì đọc log liên tục. Đo trên hệ thống của bạn |
 | Tải lên DB | Query lặp liên tục | Đọc WAL, gần như không thêm tải query |
 | Hạ tầng thêm | Không | **Kafka Connect cluster** — cần vận hành |
 | Ordering | Cần thiết kế cẩn thận (SKIP LOCKED) | Theo đúng thứ tự WAL, chính xác |
@@ -199,7 +231,7 @@ DELETE FROM outbox_events WHERE event_id = ...;   -- xoá ngay!
 COMMIT;
 ```
 
-WAL vẫn ghi lại cả INSERT lẫn DELETE, Debezium vẫn bắt được INSERT, nhưng bảng outbox luôn **rỗng** ⇒ không cần cleanup job, không phình bảng. Đây là một thủ thuật đẹp, chỉ hoạt động với CDC (polling sẽ không thấy gì).
+WAL vẫn ghi lại cả INSERT lẫn DELETE. Outbox Event Router tự bỏ qua DELETE và chỉ phát INSERT, còn bảng outbox luôn **rỗng** ⇒ không cần cleanup job. Đừng `UPDATE` row trong bảng này: router coi đó là thao tác không hợp lệ. Đây là một thủ thuật đẹp, chỉ hoạt động với CDC (polling sẽ không thấy gì).
 
 ### Rủi ro lớn nhất của CDC: replication slot
 
@@ -222,9 +254,9 @@ Alert khi lag > vài GB. Và cân nhắc `max_slot_wal_keep_size` (PostgreSQL 13
 ### Được gì
 
 - **Atomicity thật** giữa state change và event — loại bỏ hoàn toàn failure loại D
-- Event không bao giờ mất, kể cả khi Kafka down toàn bộ
+- Kafka ngừng hoàn toàn thì event vẫn nằm an toàn trong DB, chờ gửi sau
 - Có audit trail tự nhiên trong DB
-- Bảng outbox là nguồn để **reconciliation** phát hiện loại C — xem [07 §7](./07-delivery-semantics-va-idempotency.md)
+- Bảng outbox là nguồn để **reconciliation** phát hiện loại C — xem [07 §7](./07-delivery-semantics-va-idempotency.md). Nếu dùng mẹo DELETE ngay ở §4 thì **mất** lợi ích này, phải đối soát với bảng nghiệp vụ
 
 ### Mất gì
 
@@ -249,7 +281,7 @@ Alert khi lag > vài GB. Và cân nhắc `max_slot_wal_keep_size` (PostgreSQL 13
 3. **Kafka chính là nguồn chân lý** — event sourcing thuần, không có DB riêng.
 4. **Có thể tái tạo event từ state** — nếu có job đối soát định kỳ đủ nhanh so với SLA, có thể chấp nhận publish trực tiếp + reconciliation.
 
-Đánh giá thực tế: outbox thêm khoảng 20–30% độ phức tạp cho luồng ghi. Đáng với payment, order, inventory; quá mức với notification, tracking.
+Outbox thêm một bảng, một tiến trình và các alert đi kèm. Đáng với payment, order, inventory; quá mức với notification, tracking.
 
 ---
 
@@ -279,9 +311,9 @@ Alert khi lag > vài GB. Và cân nhắc `max_slot_wal_keep_size` (PostgreSQL 13
        ▼
 ┌────────────────────────────────┐
 │ Consumer                       │
-│  1. check processed_events     │  ← idempotency (file 07)
-│  2. business logic             │  ← cùng transaction
-│  3. insert processed_events    │
+│  1. insert processed_events    │  ← ON CONFLICT DO NOTHING (bài 07)
+│  2. đã có → bỏ qua             │
+│  3. business logic             │  ← cùng transaction với bước 1
 └──────┬─────────────────────────┘
        │
        ▼
@@ -303,5 +335,49 @@ Ba lớp bảo vệ, mỗi lớp giải quyết một vấn đề khác nhau:
 Không lớp nào thay thế được lớp nào.
 
 ---
+
+## 8. Case production
+
+### Shopify: CDC trên hơn 100 shard MySQL
+
+**Bối cảnh.** Shopify chạy một ứng dụng monolith chia shard trên hơn 100 database MySQL. Kho dữ liệu cần mọi thay đổi từ đó. Dự án CDC bắt đầu từ giữa 2019.
+
+**Triệu chứng của cách cũ.** Công cụ Longboat truy vấn bảng theo `updated_at`, nhanh nhất là mỗi giờ. Nó bỏ sót row bị xoá hẳn, bỏ sót thay đổi không cập nhật `updated_at`, và chỉ thấy trạng thái cuối cùng của mỗi chu kỳ.
+
+**Cơ chế.** Truy vấn định kỳ trả lời câu *"bây giờ dữ liệu ra sao"*. Log của database trả lời *"đã có những thay đổi nào"*. Hai câu này khác nhau, giống khác biệt giữa polling và CDC ở §4.
+
+**Cách xử lý.**
+
+- Mỗi shard một Debezium connector, gom mọi bảng của shard vào **một** topic. Nếu để mặc định mỗi bảng mỗi shard một topic, số topic sẽ quá lớn.
+- Một ứng dụng Kafka Streams đọc các topic đó và chia lại thành topic theo bảng, key là khoá chính, bật compaction.
+- p99 từ lúc ghi vào MySQL tới lúc có trong Kafka dưới 10 giây.
+
+**Những chỗ khó họ gặp.**
+
+| Vấn đề | Họ làm gì |
+|---|---|
+| Snapshot ban đầu giữ read lock hàng giờ | Chạy trên replica, viết chế độ snapshot riêng |
+| Bảng thêm vào sau không được snapshot | Phải xử lý riêng |
+| Record tới hàng chục MB, giới hạn message là 1 MB | Cần đường xử lý riêng cho record lớn |
+| Đổi schema nội bộ làm hỏng bên đọc | Bên đọc bị buộc chặt vào mô hình dữ liệu nội bộ |
+
+**Áp vào hệ thống của bạn.**
+
+- Dòng cuối là lý do nên dùng **bảng outbox + CDC** cho event giữa các service, thay vì phát thẳng bảng nghiệp vụ. Đổi tên cột trong `orders` không nên làm hỏng service khác.
+- CDC thẳng từ bảng nghiệp vụ hợp với đồng bộ sang kho dữ liệu hoặc search index, nơi cần đủ mọi cột.
+- Thử snapshot trên bản sao có dung lượng như thật và đo thời gian trước khi chạy ở production.
+- Tìm row lớn nhất trước khi bật CDC: `SELECT max(pg_column_size(t)) FROM orders t;` rồi so với `max.message.bytes` của topic.
+
+**Giới hạn.** Case dùng MySQL. PostgreSQL có thêm rủi ro replication slot (§4) mà bài này không nói tới. Các bản Debezium sau này đã có incremental snapshot, nên chi phí khoá lúc snapshot có thể khác.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- Shopify: [Capturing Every Change From Shopify's Sharded Monolith](https://shopify.engineering/capturing-every-change-shopify-sharded-monolith)
+- Debezium: [Outbox Event Router](https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html)
+- PostgreSQL: [SELECT, mục Locking Clause](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE)
 
 ➡️ Tiếp theo: [09 — Rebalance protocol](./09-rebalance-protocol.md)

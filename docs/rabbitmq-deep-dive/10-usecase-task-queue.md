@@ -83,7 +83,7 @@ KEDA (Kubernetes Event-driven Autoscaling) điều chỉnh số replica của m�
 
 Share group cho nhiều consumer cùng đọc một partition. Broker cho từng consumer *acquire* một lô record và khoá chúng trong một thời hạn; consumer trả lời Accept (xong), Release (trả lại để giao tiếp) hoặc Reject (bỏ, không giao lại) cho từng record, và từ 4.2 có Renew để gia hạn khoá cho job dài. Record không được trả lời trước khi hết hạn khoá thì được giao lại. Vì nhiều consumer xử lý xen kẽ trên cùng partition, thứ tự không còn được bảo đảm. Số lần giao chỉ được đếm xấp xỉ; quá giới hạn (mặc định 5) thì record bị archive, tức không còn được giao nữa.
 
-Như vậy share group *đã có* hai cơ chế tương đương consumer timeout (khoá có hạn) và delivery limit (giới hạn số lần giao), nên đó không còn là khác biệt về bản chất. Khác biệt còn lại tính tới Kafka 4.3: record vượt giới hạn bị archive chứ không đi tới DLQ (KIP-1191 dự kiến ở 4.4, chưa phát hành); không có priority; không có routing ở broker để đưa từng loại job tới loại worker phù hợp; và hỗ trợ ở client ngoài Java còn sớm (librdkafka 2.15, phát hành 06/2026, có share consumer ở dạng preview).
+Như vậy share group *đã có* hai cơ chế tương đương consumer timeout (khoá có hạn) và delivery limit (giới hạn số lần giao), nên đó không còn là khác biệt về bản chất. Từ Kafka 4.4 (phát hành 10/2026) còn có DLQ (KIP-1191), nhưng phải tự cấu hình; không cấu hình thì record vượt giới hạn bị archive (xem [cách bật và các bẫy](../kafka/14-share-groups.md#4-dead-letter-queue)). Khác biệt còn lại: không có priority; không có routing ở broker để đưa từng loại job tới loại worker phù hợp; và hỗ trợ ở client ngoài Java còn sớm (librdkafka 2.15, phát hành 06/2026, có share consumer ở dạng preview).
 
 ## 10.3 Ví dụ thực tế
 
@@ -166,7 +166,7 @@ Lý do thiết kế:
 |---|---|---|---|---|
 | RabbitMQ (quorum queue) | Queue, ack từng message, prefetch | Job thời gian biến động; cần priority, retry topology, DLQ, routing nhiều loại worker | Cần replay job cũ; throughput một queue rất cao (chia queue); không có delayed/scheduled job sẵn ở bản OSS (phải tự dựng TTL+DLX hoặc DB+scheduler); retry ladder phải tự khai báo topology, trong khi Sidekiq/BullMQ có retry và lịch hẹn ngay trong thư viện | Trung bình: tự vận hành broker |
 | Kafka consumer group | Partition gán cho một consumer | Job đã là sự kiện trên Kafka, thời gian xử lý đều, cần thứ tự theo key | Head-of-line blocking; worker ≤ partition; không có retry/DLQ sẵn | Cao nếu chưa có Kafka |
-| Kafka share group (production-ready từ 4.2) | Nhiều consumer đọc chung partition, ack từng record (Accept/Release/Reject; Renew từ 4.2) | Đã có Kafka, muốn job nằm cạnh dữ liệu sự kiện, không muốn thêm broker | Không bảo đảm thứ tự; delivery count xấp xỉ; mặc định 5 lần giao rồi archive; DLQ (KIP-1191) chưa có ở 4.2/4.3; client ngoài Java còn ở dạng preview (librdkafka 2.15) | Như Kafka |
+| Kafka share group (production-ready từ 4.2) | Nhiều consumer đọc chung partition, ack từng record (Accept/Release/Reject; Renew từ 4.2) | Đã có Kafka, muốn job nằm cạnh dữ liệu sự kiện, không muốn thêm broker | Không bảo đảm thứ tự; delivery count xấp xỉ; mặc định 5 lần giao rồi archive; DLQ (KIP-1191) chỉ có từ 4.4 và phải tự bật; client ngoài Java còn ở dạng preview (librdkafka 2.15) | Như Kafka |
 | Sidekiq (OSS, trên Redis) | `BRPOP` lấy job khỏi list | Ruby, đơn giản, latency thấp | Basic fetch: worker crash giữa chừng = **mất job**; reliable fetch chỉ có ở bản Pro | Thấp nếu đã có Redis |
 | BullMQ (trên Redis) | Lock có hạn (mặc định 30 s), phát hiện stalled job | Node.js, tính năng job phong phú | Độ bền phụ thuộc cấu hình persistence của Redis; stalled job quá `maxStalledCount` (mặc định 1) bị đánh failed | Thấp nếu đã có Redis |
 | Celery | Thư viện; broker ổn định là RabbitMQ hoặc Redis (SQS, Kafka… là experimental) | Python; dùng *trên* RabbitMQ | — (là lớp trên, không phải đối thủ) | Theo broker bên dưới |
@@ -174,7 +174,7 @@ Lý do thiết kế:
 
 **Khuyến nghị.** Với task queue tự vận hành, chọn **RabbitMQ quorum queue** mặc định: mọi công cụ cần cho job (prefetch, priority, consumer timeout, DLX, delivery limit, routing tới nhiều loại worker) có sẵn và đã trưởng thành. Mình đổi sang **Kafka share group** khi tổ chức đã vận hành Kafka, job sinh ra từ sự kiện vốn nằm trên Kafka, và không cần retry topology hay DLQ phức tạp. Thêm một broker chỉ cho job là chi phí khó biện minh. Chọn **SQS** khi đã ở AWS và yêu cầu nằm trong giới hạn của nó, vì không phải vận hành là lợi thế lớn nhất. Tránh Sidekiq OSS cho job không được mất.
 
-Một lưu ý về độ chắc chắn: share group mới production-ready từ tháng 2/2026. Tính tới 2026-10, DLQ cho share group dự kiến ở Kafka 4.4 và bản này chưa phát hành. Khi DLQ và client đa ngôn ngữ ổn định, khoảng cách giữa hai bên sẽ hẹp thêm. Mình sẽ xem lại khuyến nghị này sau Kafka 4.4.
+Một lưu ý về độ chắc chắn: share group mới production-ready từ tháng 2/2026. DLQ mới có từ Kafka 4.4 (10/2026). Khi DLQ được dùng nhiều hơn và client đa ngôn ngữ ổn định, khoảng cách giữa hai bên sẽ hẹp thêm. Khuyến nghị ở trên giữ nguyên tính tới 2026-12, vì priority, routing và client ngoài Java vẫn là khác biệt thật.
 
 ## 10.5 Best practices
 

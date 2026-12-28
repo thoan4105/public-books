@@ -40,7 +40,7 @@ Lý do chương này tồn tại: một bộ tài liệu chỉ liệt kê điể
 
 ### 15.2.2 Bức tranh của các đối thủ, tính tới 2026-10
 
-- **Kafka**: chỉ còn KRaft (metadata dựa trên Raft, không còn ZooKeeper) từ 4.0. [Share group](./appendix-a-glossary.md#share-group-kafka) production-ready từ 4.2 mang ngữ nghĩa queue (ack từng record, không bảo đảm thứ tự, delivery count chỉ xấp xỉ), nhưng chưa có DLQ (dự kiến 4.4, chưa phát hành) và không có routing kiểu exchange. Tiered storage production-ready từ 3.9. Tài liệu KRaft của Confluent nêu thử nghiệm 2 triệu partition trên một cluster (gấp 10 lần giới hạn thời ZooKeeper); đây là giới hạn ở tầng metadata, không phải con số nên đặt cho production.
+- **Kafka**: chỉ còn KRaft (metadata dựa trên Raft, không còn ZooKeeper) từ 4.0. [Share group](./appendix-a-glossary.md#share-group-kafka) production-ready từ 4.2 mang ngữ nghĩa queue (ack từng record, không bảo đảm thứ tự, delivery count chỉ xấp xỉ), có DLQ từ 4.4 (phải tự bật), nhưng không có routing kiểu exchange. Chi tiết ở [bài share group](../kafka/14-share-groups.md). Tiered storage production-ready từ 3.9. Tài liệu KRaft của Confluent nêu thử nghiệm 2 triệu partition trên một cluster (gấp 10 lần giới hạn thời ZooKeeper); đây là giới hạn ở tầng metadata, không phải con số nên đặt cho production.
 - **Pulsar**: log với storage tách khỏi broker (BookKeeper), bốn subscription type (exclusive, shared, failover, key_shared) phủ cả ngữ nghĩa queue lẫn log; multi-tenancy, tiered storage và geo-replication là tính năng tích hợp. Đổi lại: nhiều thành phần để vận hành. Các chi tiết BookKeeper/tiered/geo-replication ở đây là kiến thức nền, mình không xác minh lại cho bộ tài liệu này.
 - **NATS JetStream**: lưu trữ và ack trên nền subject của NATS; consumer push/pull; có KV và Object store. Nhẹ, hợp edge. MQTT 3.1.1 với QoS 0/1/2.
 - **Redis Streams**: consumer group, Pending Entries List, `XAUTOCLAIM`. Độ bền phụ thuộc cấu hình persistence: mặc định `appendfsync everysec` có thể mất khoảng 1 giây dữ liệu khi crash.
@@ -97,7 +97,7 @@ Trục định tuyến quyết định dòng fan-out có lọc: lọc ở broker
 | Công nghệ | Mô hình | Khi nào thắng | Khi nào thua | Chi phí vận hành (đánh giá của mình) |
 |---|---|---|---|---|
 | RabbitMQ | Queue + routing (+ stream) | Job, command, fan-out có lọc, IoT vừa, đa giao thức | Kho sự kiện dài hạn, stream processing, backlog khổng lồ | Trung bình |
-| Kafka | Log chia partition (+ share group) | Event log, retention dài, hệ sinh thái, throughput tuần tự | Routing linh hoạt; retry/DLQ từng message (DLQ share group chưa có tới 4.3) | Cao (thấp hơn nếu managed) |
+| Kafka | Log chia partition (+ share group) | Event log, retention dài, hệ sinh thái, throughput tuần tự | Routing linh hoạt; retry/DLQ từng message (share group có DLQ từ 4.4) | Cao (thấp hơn nếu managed) |
 | Pulsar | Log + 4 subscription type | Cần cả queue và log trong một hệ, multi-tenancy, geo-replication | Nhiều thành phần, cộng đồng nhỏ hơn Kafka | Cao |
 | NATS JetStream | Subject + stream | Nhẹ, edge, RPC, độ trễ thấp | Hệ sinh thái tích hợp nhỏ hơn | Thấp |
 | Redis Streams | Log trong bộ nhớ | Đã có Redis, dữ liệu ngắn hạn, latency thấp | Độ bền phụ thuộc AOF; dung lượng giới hạn bởi RAM | Thấp nếu đã có Redis |
@@ -116,7 +116,7 @@ Trục định tuyến quyết định dòng fan-out có lọc: lọc ở broker
 ## 15.6 Lỗi thường gặp trong production
 
 - **Triệu chứng**: một năm sau khi chọn RabbitMQ, đội data cần "toàn bộ sự kiện từ đầu" và không có. **Nguyên nhân**: dùng queue cho event cần đọc lại. **Phát hiện**: lúc nhận yêu cầu, tức đã quá muộn với dữ liệu cũ. **Khắc phục**: thêm stream/Kafka từ giờ; với dữ liệu cũ, dựng lại từ DB nguồn nếu có.
-- **Triệu chứng**: hệ thống trên Kafka có hàng chục service tự viết retry topic, DLQ, delay khác nhau, không thống nhất. **Nguyên nhân**: dùng log cho workload job/command. **Phát hiện**: thư viện retry tự viết ở mỗi service; sự cố poison message. **Khắc phục**: chuẩn hoá một thư viện; cân nhắc share group (khi có DLQ) hoặc RabbitMQ cho job.
+- **Triệu chứng**: hệ thống trên Kafka có hàng chục service tự viết retry topic, DLQ, delay khác nhau, không thống nhất. **Nguyên nhân**: dùng log cho workload job/command. **Phát hiện**: thư viện retry tự viết ở mỗi service; sự cố poison message. **Khắc phục**: chuẩn hoá một thư viện; cân nhắc share group (có DLQ từ Kafka 4.4) hoặc RabbitMQ cho job.
 - **Triệu chứng**: chọn công nghệ dựa trên benchmark "nhanh gấp N lần", sau đó throughput thực tế không như kỳ vọng. **Nguyên nhân**: benchmark đo batch lớn/độ bền thấp; hệ thống thật gửi từng message với độ bền cao. **Phát hiện**: so cấu hình benchmark với cấu hình thật. **Khắc phục**: tự đo bằng PerfTest/OMB với cấu hình độ bền thật.
 - **Triệu chứng**: chuyển lên RabbitMQ managed rồi tính năng replay ngừng hoạt động. **Nguyên nhân**: dịch vụ managed không hỗ trợ stream. **Phát hiện**: qua tài liệu dịch vụ trước khi chuyển, vì khai báo có thể không báo lỗi. **Khắc phục**: kiểm tra danh sách tính năng trước khi chuyển; tách luồng replay sang Kafka managed.
 
@@ -124,7 +124,7 @@ Trục định tuyến quyết định dòng fan-out có lọc: lọc ở broker
 
 1. Vì sao "RabbitMQ hay Kafka" là câu hỏi sai, và câu hỏi đúng là gì? *Ý chính*: queue so với log theo từng nhu cầu; ràng buộc vận hành; thường là cả hai.
 2. Liệt kê ba anti-use-case của RabbitMQ và lý do cơ chế của từng cái. *Ý chính*: event store (xoá khi ack, không compaction), stream processing (hệ sinh thái), backlog khổng lồ (chi phí theo backlog, alarm toàn cluster).
-3. Share group của Kafka thu hẹp khoảng cách với RabbitMQ tới đâu, tính tới Kafka 4.3? *Ý chính*: ack từng record; không thứ tự; delivery count xấp xỉ; chưa có DLQ; không routing kiểu exchange.
+3. Share group của Kafka thu hẹp khoảng cách với RabbitMQ tới đâu, tính tới Kafka 4.4? *Ý chính*: ack từng record; không thứ tự; delivery count xấp xỉ; DLQ có từ 4.4 nhưng phải tự bật; không routing kiểu exchange.
 4. Phân tích benchmark Confluent 2020: bạn tin phần nào, bỏ phần nào khi đánh giá RabbitMQ 4.3? *Ý chính*: mirrored queue đã bỏ; vendor; thao tác đo là append tuần tự.
 5. Thiết kế kiến trúc lai cho một đội platform 4 người. Cái gì tự vận hành, cái gì managed, ranh giới ở đâu? *Ý chính*: một broker tự vận hành; cái thứ hai managed; một hướng chảy qua outbox/connector.
 6. Khi nào SQS/SNS là câu trả lời đúng dù RabbitMQ "nhiều tính năng hơn"? *Ý chính*: chi phí vận hành bằng 0, nhu cầu nằm trong giới hạn; gắn với AWS là chấp nhận được.

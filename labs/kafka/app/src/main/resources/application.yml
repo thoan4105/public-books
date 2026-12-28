@@ -1,0 +1,68 @@
+spring:
+  main:
+    banner-mode: "off"
+  kafka:
+    bootstrap-servers: localhost:19092,localhost:29092,localhost:39092
+    consumer:
+      auto-offset-reset: earliest
+logging:
+  pattern:
+    console: "%d{HH:mm:ss} %-5level %logger{0} - %.-160msg%n%ex{0}"
+  level:
+    root: warn
+    lab: info
+
+---
+# Kịch bản 1: xử lý chậm hơn max.poll.interval.ms
+spring:
+  config.activate.on-profile: slow
+  kafka.consumer:
+    max-poll-records: 10
+    properties:
+      max.poll.interval.ms: 10000
+lab:
+  topic: slow
+  group: slow-loop
+  work-ms: 1500
+
+---
+# Kịch bản 1, đã sửa: batch nhỏ hơn
+spring:
+  config.activate.on-profile: slow-fixed
+  kafka.consumer:
+    max-poll-records: 3
+    properties:
+      max.poll.interval.ms: 10000
+lab:
+  topic: slow
+  group: slow-fixed
+  work-ms: 1500
+
+---
+# Kịch bản 2: deserializer ném lỗi ngay trong poll()
+spring:
+  config.activate.on-profile: poison
+  kafka.consumer:
+    value-deserializer: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+    properties:
+      spring.json.value.default.type: java.util.LinkedHashMap
+lab:
+  topic: poison
+  group: poison-stuck
+
+---
+# Kịch bản 2, đã sửa: bọc deserializer và đẩy record lỗi sang poison-dlt
+spring:
+  config.activate.on-profile: poison-fixed
+  kafka:
+    consumer:
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+        spring.json.value.default.type: java.util.LinkedHashMap
+    producer:
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+lab:
+  topic: poison
+  group: poison-fixed
+  dlt: true

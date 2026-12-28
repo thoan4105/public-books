@@ -1,6 +1,11 @@
 # 03 — Broker side: message có nhưng không "nhìn thấy được"
 
-Tầng này ít gặp hơn consumer side, nhưng khi gặp thì **rất khó chẩn đoán**, vì triệu chứng thường bị quy nhầm cho app.
+Tháng 11/2024, Jepsen kiểm thử một hệ thống tương thích Kafka và thấy transaction đã commit mà dữ liệu biến mất, transaction đã huỷ mà consumer vẫn đọc được. Một phần nguyên nhân nằm ngay trong giao thức transaction, nên Kafka cũng mắc.
+
+Sự cố ở broker ít gặp hơn ở consumer, nhưng **rất khó chẩn đoán**, vì triệu chứng thường bị quy nhầm cho app. Case ở [§8](#8-case-production).
+
+!!! info "Phiên bản"
+    Đối chiếu với tài liệu Kafka 4.4 ngày 2026-12-28. Hai thay đổi lớn của Kafka 4 ở tầng này là giao thức transaction mới (KIP-890) và Eligible Leader Replicas (KIP-966).
 
 ---
 
@@ -10,15 +15,15 @@ Tầng này ít gặp hơn consumer side, nhưng khi gặp thì **rất khó ch�
 
 ```
         ┌──────────────────────────────────────────────┐
- offset │ 0 ......... HW ..... LSO ......... LEO       │
+ offset │ 0 ......... LSO ..... HW ......... LEO       │
         └──────────────────────────────────────────────┘
                        ▲        ▲             ▲
                        │        │             └─ Log End Offset:
                        │        │                record mới nhất leader đã ghi
-                       │        └─ Last Stable Offset:
-                       │           offset trước transaction đang mở cũ nhất
-                       └─ High Watermark:
-                          offset đã replicate đủ ISR
+                       │        └─ High Watermark:
+                       │           offset đã replicate đủ ISR
+                       └─ Last Stable Offset:
+                          offset trước transaction đang mở cũ nhất
 ```
 
 | Con trỏ | Ý nghĩa | Ai bị giới hạn bởi nó |
@@ -56,15 +61,18 @@ Rất dễ bị chẩn đoán nhầm thành "consumer treo" và bị xử lý b�
 ### Chẩn đoán
 
 ```bash
-# Đọc bằng read_uncommitted — nếu thấy message thì vấn đề nằm ở LSO
-kafka-console-consumer.sh --bootstrap-server $BS --topic orders \
-  --partition 3 --offset 1000 --max-messages 5 \
-  --consumer-property isolation.level=read_uncommitted
+# Chạy cả hai mức rồi so sánh. Công cụ này mặc định là read_uncommitted
+for level in read_uncommitted read_committed; do
+  echo "== $level"
+  kafka-console-consumer.sh --bootstrap-server $BS --topic orders \
+    --partition 3 --offset 1000 --max-messages 5 --timeout-ms 10000 \
+    --isolation-level $level
+done
 ```
 
 Thấy message với `read_uncommitted` nhưng không thấy với `read_committed` ⇒ xác nhận hanging transaction.
 
-Metric broker cần theo dõi: `kafka.server:type=ReplicaManager,name=LastStableOffsetLag` — bình thường phải sát 0.
+Metric broker cần theo dõi: `kafka.cluster:type=Partition,name=LastStableOffsetLag,topic=...,partition=...`. Giá trị tăng theo các transaction đang mở rồi phải giảm về gần 0; **tăng mãi không giảm** là có transaction treo.
 
 ### Xử lý
 
@@ -76,9 +84,20 @@ kafka-transactions.sh --bootstrap-server $BS abort \
   --topic orders --partition 3 --start-offset 1000
 ```
 
+### Kafka 4.0: giao thức transaction chặt hơn (KIP-890)
+
+Trước đây, một request đến trễ của transaction cũ có thể lọt vào transaction sau của cùng producer, hoặc mở ra một transaction không ai kết thúc. Đó là một nguồn tạo hanging transaction.
+
+Từ Kafka 4.0, epoch của producer tăng sau **mỗi** transaction, nên broker nhận ra và từ chối request cũ. Cần đủ hai điều kiện:
+
+- Broker có `transaction.version` bằng 2 (kiểm tra bằng `kafka-features.sh --bootstrap-server $BS describe`)
+- Client producer từ 4.0 trở lên
+
+Cụm nâng cấp từ 3.x lên cần xem lại giá trị này; client cũ thì vẫn dùng giao thức cũ dù broker đã mới.
+
 ### Bài học kiến trúc
 
-`isolation.level=read_committed` không miễn phí. Nó gắn **availability của consumer** vào **sức khoẻ của producer**. Một producer chết sai thời điểm có thể chặn cả pipeline.
+`isolation.level=read_committed` không miễn phí. Nó gắn **availability của consumer** vào **sức khoẻ của producer**. Một producer chết sai thời điểm có thể chặn consumer tới khi hết `transaction.timeout.ms`.
 
 Chỉ bật `read_committed` khi thật sự dùng transaction. Nếu không dùng transaction mà vẫn bật, bạn trả cái giá mà không nhận lợi ích gì.
 
@@ -139,7 +158,10 @@ Follower bị coi là out-of-sync khi không fetch kịp trong `replica.lag.time
 Khi `|ISR| < min.insync.replicas`:
 
 - Producer với `acks=all` ⇒ `NotEnoughReplicasException`
-- Consumer vẫn đọc bình thường (HW không tiến, nhưng dữ liệu cũ vẫn có)
+- Producer với `acks=1` ⇒ vẫn báo thành công, nhưng HW không tiến nên consumer **chưa thấy** record đó
+- Consumer vẫn đọc được dữ liệu cũ
+
+Thử trực tiếp ở [lab 3](./15-lab.md).
 
 ### Nguyên nhân thường gặp
 
@@ -150,7 +172,7 @@ Khi `|ISR| < min.insync.replicas`:
 | GC pause dài trên broker | `UnderReplicatedPartitions` dao động theo chu kỳ |
 | Broker bị quá tải do partition skew | Một broker có nhiều leader hơn hẳn |
 
-Metric bắt buộc phải alert: `kafka.server:type=ReplicaManager,name=UnderReplicatedPartitions` — giá trị bình thường là **0**. Bất kỳ giá trị nào khác 0 kéo dài > 5 phút đều là sự cố.
+Metric bắt buộc phải alert: `kafka.server:type=ReplicaManager,name=UnderReplicatedPartitions` — giá trị bình thường là **0**. Khác 0 trong lúc khởi động lại broker là bình thường, kéo dài thì phải điều tra. Alert ở mức cao hơn cho `UnderMinIsrPartitionCount` > 0, vì lúc đó producer `acks=all` đã bị từ chối.
 
 ---
 
@@ -170,6 +192,16 @@ Khi tất cả replica trong ISR đều chết, có hai lựa chọn:
 `true` nghĩa là: message đã được broker xác nhận `acks=all` **vẫn có thể biến mất**, và consumer đã đọc nó rồi có thể thấy offset đó giờ chứa nội dung khác.
 
 Đây là biểu hiện trực tiếp của CAP: khi partition xảy ra, phải chọn C hoặc A.
+
+### Eligible Leader Replicas (Kafka 4)
+
+Từ Kafka 4.0, broker còn nhớ những replica đã rời ISR nhưng **chắc chắn có đủ dữ liệu đã commit** (ELR). Khi ISR trống, controller có thể bầu một replica trong ELR mà không mất dữ liệu, nên ít khi phải chọn giữa hai dòng ở bảng trên. Tính năng bật sẵn trên cụm **tạo mới** từ 4.1; cụm nâng cấp phải tự bật `eligible.leader.replicas.version=1`.
+
+Xem cột `Elr` trong `kafka-topics.sh --describe`:
+
+```
+Topic: orders-strict  Partition: 0  Leader: 1  Replicas: 1,2,3  Isr: 1,2  Elr: 3
+```
 
 **Chính kiến:** với hệ thống tài chính, đơn hàng, kho — luôn để `false`. Downtime có thể giải thích với khách hàng; mất giao dịch thì không. Với telemetry/log pipeline, `true` là hợp lý.
 
@@ -194,10 +226,41 @@ Ngoài ra, **tombstone** (record với `value = null`) đánh dấu xoá key. Co
 | Hanging transaction | Consumer im hoàn toàn, lag tăng | `LastStableOffsetLag` |
 | Retention xoá mất | Lag đột ngột về 0 | Log `OffsetOutOfRange` phía client |
 | Offset retention | Consumer đọc lại từ đầu/cuối sau khi bật lại | Kiểm tra `__consumer_offsets` |
-| ISR shrink | Producer lỗi `NotEnoughReplicas` | `UnderReplicatedPartitions` |
+| ISR shrink | Producer lỗi `NotEnoughReplicas` | `UnderReplicatedPartitions`, `UnderMinIsrPartitionCount` |
 | Unclean election | Offset "quay ngược", dữ liệu đổi | `UncleanLeaderElectionsPerSec` |
 | Compaction | Đọc lại thiếu lịch sử | Kiểm tra `cleanup.policy` |
 
 ---
+
+## 8. Case production
+
+### Jepsen: transaction đã commit vẫn có thể mất dữ liệu
+
+**Bối cảnh.** Tháng 11/2024, Jepsen kiểm thử Bufstream 0.1.0, một hệ thống nói giao thức Kafka, bằng client Java chính thức 3.8.0. Đây là kiểm thử có chủ ý gây lỗi mạng, không phải sự cố ở khách hàng.
+
+**Triệu chứng.** Ba kiểu sai: ghi đã commit bị mất, consumer đọc được dữ liệu của transaction đã huỷ, và transaction chỉ hiện ra một phần.
+
+**Cơ chế.** Client gửi lệnh kết thúc transaction, mạng chậm nên gửi lại. Bản gửi lại thành công và client mở transaction mới. Lúc này bản đầu tiên mới tới nơi, và broker áp nó vào **transaction mới**, vì hai transaction trông giống nhau: cùng producer id, cùng epoch. Jepsen ghi nhận lỗi này (KAFKA-17754) có ở cả Kafka.
+
+**Cách xử lý.** Đúng lỗ hổng mà KIP-890 nhắm tới: epoch tăng sau mỗi transaction thì lệnh cũ không còn khớp (§1).
+
+**Áp vào hệ thống của bạn.**
+
+- Dùng Kafka transaction thì nâng **cả broker lẫn client** lên 4.x, và xác nhận `transaction.version` là 2.
+- Transaction bị huỷ **không** làm consumer lùi lại vị trí cũ. Tự viết vòng lặp consume–transform–produce thì sau khi huỷ phải `seek()` về offset đã commit, nếu không sẽ bỏ qua record. Container của Spring Kafka có `AfterRollbackProcessor` lo việc này.
+- Đừng dựa vào transaction như lớp bảo vệ duy nhất. Consumer idempotent ([07](./07-delivery-semantics-va-idempotency.md)) vẫn cần thiết.
+
+**Giới hạn.** Báo cáo dựa trên phiên bản 2024 và chèn lỗi mạng có chủ ý. Nó cho biết lỗi *có thể* xảy ra, không cho biết tần suất trong thực tế.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- Jepsen: [Bufstream 0.1.0](https://jepsen.io/analyses/bufstream-0.1.0)
+- Apache Kafka 4.4: [Transaction Protocol](https://kafka.apache.org/44/operations/transaction-protocol/)
+- Apache Kafka 4.4: [Eligible Leader Replicas](https://kafka.apache.org/44/operations/eligible-leader-replicas/)
+- Apache Kafka 4.4: [Broker configs](https://kafka.apache.org/44/configuration/broker-configs/), [Monitoring](https://kafka.apache.org/44/operations/monitoring/)
 
 ➡️ Tiếp theo: [04 — Consumer side](./04-consumer-side.md)

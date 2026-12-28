@@ -1,6 +1,6 @@
 # Kafka: ghi chú nghiên cứu
 
-**Hiện trạng `docs/kafka`** (15 file): 0 link nguồn, viết cho Kafka 3.x. Không có KIP-848, share group (KIP-932), Kafka 4, tiered storage. KRaft có ở 2 file, static membership 7, cooperative 6. Bộ RabbitMQ (bài 10) đã viết về Kafka 4.2 share group, cần thống nhất.
+**Hiện trạng** (2026-12-28): cả bộ đã cập nhật theo Kafka 4.4, thêm `14-share-groups`, `15-lab` và `labs/kafka`. Bộ RabbitMQ đã sửa cho khớp về DLQ của share group.
 
 ## Case
 
@@ -19,9 +19,26 @@
 - ✅ **Shopify, CDC** `[kf-shopify]` https://shopify.engineering/capturing-every-change-shopify-sharded-monolith
     - Hơn 100 database shard, mỗi shard một Debezium connector. Mặc định mỗi bảng mỗi instance một topic nên phải gộp. Snapshot giữ read lock trên bảng; họ viết chế độ snapshot riêng.
 - 🔎 **Cloudflare, 1 nghìn tỷ message** `[kf-cf-tr]` https://blog.cloudflare.com/using-apache-kafka-to-process-1-trillion-messages/
-- ⚠️ **Uber Consumer Proxy** https://www.uber.com/en-US/blog/kafka-async-queuing-with-consumer-proxy/ (bản mới: uForwarder, https://www.uber.com/en-ID/blog/introducing-ufowarder)
+- ✅ **Uber Consumer Proxy** (đọc bằng trình duyệt) https://www.uber.com/en-US/blog/kafka-async-queuing-with-consumer-proxy/ (bản mới: uForwarder, https://www.uber.com/en-ID/blog/introducing-ufowarder)
     - Theo kết quả tìm kiếm: proxy đẩy message qua gRPC; tracker theo dõi trạng thái commit từng offset; DLQ cho poison pill; phát hiện và gỡ head-of-line blocking.
-- ⚠️ **Uber, retry topic và DLQ** https://www.uber.com/en-IN/blog/reliable-reprocessing/ (chưa có dữ kiện)
+- ✅ **Uber, retry topic và DLQ** https://www.uber.com/en-US/blog/reliable-reprocessing/ (đọc bằng trình duyệt)
+- ✅ **Allegro** https://blog.allegro.tech/2024/03/kafka-performance-analysis.html
+- ✅ **Honeycomb, sự cố 25/11/2026** https://www.honeycomb.io/blog/incident-report-ingestion-outage
+- ✅ **Segment, khử trùng** https://www.twilio.com/en-us/blog/insights/exactly-once-delivery
+- ✅ **Jepsen Bufstream** https://jepsen.io/analyses/bufstream-0.1.0
+
+- ✅ **PagerDuty, health check** https://www.pagerduty.com/eng/kafka-health-checks/ (2020): bản theo thời gian báo nhầm ở topic ít traffic; bản cập nhật theo từng message bị sập vì tải; bản chạy được kiểm tra định kỳ 10 giây. Đã dùng trong `10` §9.
+- Bài chính của từng case: Allegro, Honeycomb `02`; Jepsen `03`; trivago, Grab `04`; Slack `05`; Uber retry `06`; Segment `07`; Shopify `08`; VGS `09`; Cloudflare, PagerDuty `10`; Uber Consumer Proxy `14`.
+
+## Kết quả chạy thử (Kafka 4.4.0, Spring Boot 4.2.1, 2026-12-28)
+
+- Auto-commit chạy tuần tự không mất dữ liệu; `close()` sau exception commit cả phần chưa xử lý.
+- `acks=1` không kèm `enable.idempotence` tắt idempotence trong im lặng; đặt rõ cả hai thì `ConfigException`.
+- ISR < `min.insync.replicas`: `acks=1` vẫn báo thành công nhưng high watermark không tiến.
+- Rebalance loop: `classic` lặp với 1 và 2 member; `consumer` lặp với 2 member nhưng tiến được với 1 member.
+- Spring Kafka 4.2 không ghi `CommitFailedException` ở mức log mặc định.
+- Circuit breaker + pause: không bật tự chuyển `HALF_OPEN` thì consumer dừng mãi.
+- Share group: Spring mặc định REJECT khi listener ném lỗi; tên DLQ phải bắt đầu bằng `dlq.`, sai thì record vẫn bị bỏ; một broker thì phải hạ replication factor của topic trạng thái.
 
 ## Khác
 

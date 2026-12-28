@@ -2,6 +2,9 @@
 
 Mỗi câu có gợi ý về **điều người phỏng vấn thật sự muốn nghe**, không chỉ đáp án đúng.
 
+!!! info "Phiên bản và nguồn"
+    Câu trả lời theo Kafka 4.4, cập nhật ngày 2026-12-28. Đây là bài ôn tập, nguồn và phép thử nằm ở các bài được dẫn link.
+
 ---
 
 ## Q1. Lag = 0 nhưng khách hàng báo thiếu đơn hàng. Bạn debug theo trình tự nào?
@@ -14,11 +17,13 @@ Mỗi câu có gợi ý về **điều người phỏng vấn thật sự muốn
     - Có ⇒ loại C (skipped)
     - Không ⇒ loại D (never arrived)
 
-2. **Nhánh C** — tìm chỗ commit sớm hơn logic: `enable.auto.commit=true`, `executor.submit()` không `join()`, try-catch nuốt exception, retention + `auto.offset.reset=latest`, rolling deploy với grace period quá ngắn.
+2. **Nhánh C** — tìm chỗ commit sớm hơn logic: `executor.submit()` không `join()` (kể cả khi dùng auto-commit), try-catch nuốt exception, retention + `auto.offset.reset=latest`, rolling deploy với grace period quá ngắn.
 
 3. **Nhánh D** — tìm chỗ producer mất: `send()` không callback, `acks=1` + leader failover, dual-write không có outbox.
 
 4. **Phòng ngừa lâu dài** — reconciliation job đối chiếu outbox ↔ processed_events, vì không có metric Kafka nào bắt được hai loại này.
+
+Ví dụ thật để dẫn: xem bảng [case theo từng loại](./01-phan-loai-failure-modes.md#7-case-thật-thuộc-loại-nào).
 
 **Câu trả lời yếu:** đi thẳng vào chỉnh config mà không phân loại trước.
 
@@ -34,6 +39,8 @@ Bốn nguyên nhân có thể, nên nêu cả bốn:
 2. **Lock contention** — nhiều transaction tranh cùng row. Throughput bị chặn bởi `1 / thời_gian_giữ_lock`, không phụ thuộc N; tăng N chỉ tăng thời gian chờ.
 3. **Rebalance khi scale** — nếu dùng eager assignor, việc thêm 6 member gây stop-the-world.
 4. **Downstream đã bão hoà** — p99 tăng tuyến tính theo concurrency.
+
+Ví dụ thật: Very Good Security tăng từ 100 lên 400 consumer và phải lùi lại ([09 §8](./09-rebalance-protocol.md#8-case-production)).
 
 Điểm cộng: nói rõ **cách xác minh trước khi scale** — đo throughput ở concurrency 1/2/4/8, nếu throughput phẳng mà latency tăng tuyến tính thì đã bão hoà.
 
@@ -51,7 +58,7 @@ Bốn nguyên nhân có thể, nên nêu cả bốn:
 
 Điểm mấu chốt để nói: **consumer treo trong business logic vẫn gửi heartbeat bình thường** — nên nó bị kick vì `max.poll.interval`, không phải `session.timeout`. Do đó tăng `session.timeout.ms` không bao giờ sửa được rebalance loop do xử lý chậm.
 
-Bối cảnh lịch sử (điểm cộng): trước 0.10.1 chỉ có một timeout, heartbeat gửi trong `poll()`. Tách ra để phân biệt liveness của process và liveness của việc xử lý.
+Bối cảnh lịch sử (điểm cộng): trước 0.10.1 chỉ có một timeout, heartbeat gửi trong `poll()`. Tách ra để phân biệt liveness của process và liveness của việc xử lý. Với `group.protocol=consumer`, session timeout chuyển sang cấu hình ở broker, còn `max.poll.interval.ms` vẫn ở client.
 
 ---
 
@@ -61,7 +68,7 @@ Bối cảnh lịch sử (điểm cộng): trước 0.10.1 chỉ có một timeo
 
 Cần giải thích được ba con trỏ: `LSO ≤ HW ≤ LEO`. Consumer `read_committed` chỉ đọc tới LSO. Một transaction mở tại offset X làm LSO đứng tại X, **chặn cả những message đã commit sau đó**, vì Kafka phải giữ ordering.
 
-Cách xác minh: đọc lại bằng `isolation.level=read_uncommitted`. Thấy message ⇒ xác nhận.
+Cách xác minh: đọc cùng offset bằng cả `read_uncommitted` và `read_committed`. Chỉ mức đầu thấy message ⇒ xác nhận.
 
 Cách xử lý: chờ `transaction.timeout.ms`, hoặc `kafka-transactions.sh abort`.
 
@@ -93,9 +100,11 @@ Chấp nhận được khi thoả **cả ba**: event độc lập không có inv
 **Cái giá:**
 
 - Cần **2 vòng** rebalance ⇒ tổng thời gian có thể **dài hơn**
-- Không thể migrate trực tiếp: phải deploy 2 giai đoạn với danh sách `[RangeAssignor, CooperativeSticky]` trước, rồi mới bỏ RangeAssignor
+- Đổi assignor phải có bước trung gian mà mọi member đều hỗ trợ cả hai. Từ Kafka 3.0 mặc định đã là `[Range, CooperativeSticky]`, nên thường chỉ cần **một lần** rolling deploy bỏ Range
 
-**Điểm quan trọng:** cooperative không nhanh hơn, nó **không chặn**. Cái bạn được là throughput không về 0.
+**Điểm quan trọng:** cooperative không nhanh hơn, nó **không chặn**. Trong phép thử ở [09 §5](./09-rebalance-protocol.md), Range thu hồi 12/12 partition trong 1,5 giây, Cooperative chỉ thu hồi 3/12 nhưng mất 4,5 giây.
+
+**Điểm cộng:** nói tới protocol mới (KIP-848). Assignment do broker tính, không còn rào chắn chung cho cả group. Dùng được trong production từ Kafka 4.0 nhưng client phải tự bật.
 
 ---
 
@@ -111,7 +120,7 @@ So sánh polling vs CDC:
 
 | | Polling | CDC |
 |---|---|---|
-| Độ trễ | 100ms–vài giây | ~10–100ms |
+| Độ trễ | Theo chu kỳ polling | Thường thấp hơn |
 | Hạ tầng | Không thêm | Kafka Connect cluster |
 | Rủi ro đặc thù | Job chết | **Replication slot đầy ⇒ sập DB** |
 
@@ -127,7 +136,7 @@ Thứ tự các bước:
 2. **Đọc và lưu message đó lại** trước khi skip — `kafka-console-consumer` với `--offset X --max-messages 1`, ghi ra file. Đây là bước không được bỏ: skip mà không lưu = mất dữ liệu.
 3. **Skip**: hai cách
     - Đúng nhất: deploy `ErrorHandlingDeserializer` + `DefaultErrorHandler` với DLQ ⇒ message tự vào DLT, consumer đi tiếp. Không cần can thiệp thủ công.
-    - Nhanh nhất (nếu không kịp deploy): dừng consumer, `kafka-consumer-groups.sh --reset-offsets --to-offset X+1 --execute`, khởi động lại. Nhưng phải chắc chắn đã lưu message ở bước 2.
+    - Nhanh nhất (nếu không kịp deploy): dừng **toàn bộ** consumer của group, `kafka-consumer-groups.sh --group G --reset-offsets --topic orders:3 --to-offset X+1 --execute`, khởi động lại. Phải ghi rõ partition (`orders:3`); thiếu nó thì **mọi** partition của topic đều bị đưa về offset đó. Nhưng phải chắc chắn đã lưu message ở bước 2.
 4. **Xử lý message đã lưu** riêng, hoặc replay sau khi fix.
 5. **Root cause**: vì sao message này lọt vào? Thường là schema evolution không tương thích ⇒ cần Schema Registry với `compatibility=BACKWARD`.
 
@@ -135,12 +144,12 @@ Thứ tự các bước:
 
 ---
 
-## Q9. Rolling deploy trên k8s làm mất message. Kể ít nhất 3 nguyên nhân.
+## Q9. Rolling deploy trên k8s làm mất hoặc trùng message. Kể ít nhất 3 nguyên nhân.
 
-1. **`terminationGracePeriodSeconds` quá ngắn** so với thời gian xử lý batch ⇒ SIGKILL giữa chừng ⇒ mất (nếu đã commit) hoặc duplicate (nếu chưa).
+1. **`terminationGracePeriodSeconds` quá ngắn** so với thời gian xử lý batch ⇒ SIGKILL giữa chừng ⇒ **trùng** nếu commit sau khi xử lý (mặc định của Spring Kafka), **mất** nếu đã commit trước.
 2. **Offload sang thread pool không `join()`** ⇒ offset đã commit, việc còn trong queue ⇒ queue bốc hơi khi shutdown.
-3. **`enable.auto.commit=true`** ⇒ offset commit theo timer, không theo logic.
-4. **Không có `server.shutdown: graceful`** ⇒ Spring không đợi listener xử lý xong.
+3. **`enable.auto.commit=true` với consumer tự viết** ⇒ `close()` commit luôn phần batch chưa xử lý.
+4. **`timeout-per-shutdown-phase` ngắn hơn thời gian xử lý batch** ⇒ Spring thôi chờ listener. (`server.shutdown=graceful` không liên quan, nó chỉ dành cho web server.)
 5. **Rebalance storm** khi nhiều pod restart gần nhau với eager assignor ⇒ `CommitFailedException` hàng loạt.
 
 **Điểm cộng:** nêu ràng buộc số học `terminationGracePeriodSeconds > timeout-per-shutdown-phase > p99 batch time`, và nói rằng lỗi này **không tái hiện được ở môi trường test** vì test không rolling deploy — nên cần chủ động test bằng cách kill pod trong lúc có tải.
@@ -205,6 +214,8 @@ Hệ quả quan trọng cần nói: **những message trong batch đó đã đư
 
 Đây là bằng chứng trực tiếp cho thấy idempotency không phải tuỳ chọn.
 
+**Điểm cộng:** exception này có thể không hiện trong log của Spring Kafka. Tìm `consumer poll timeout has expired` ([09 §7](./09-rebalance-protocol.md)).
+
 Fix: giảm `max.poll.records`, thêm timeout downstream. Tăng `max.poll.interval.ms` chỉ là băng dán.
 
 ---
@@ -219,7 +230,7 @@ Khung trả lời:
 
 **Vấn đề phải chủ động nêu — skew**: `customerId` có thể lệch nặng nếu có khách hàng lớn. Phương án: tách topic riêng cho top N customer, hoặc composite key nếu nghiệp vụ cho phép.
 
-**Consumer**: `CooperativeStickyAssignor` + static membership, `max.poll.records` tính từ p99, idempotency table partition theo ngày.
+**Consumer**: `group.protocol=consumer` (hoặc `CooperativeStickyAssignor` nếu broker còn 3.x), static membership nếu deploy thường xuyên, `max.poll.records` tính từ p99, idempotency table partition theo ngày.
 
 **Bottleneck thật sự sẽ ở DB, không ở Kafka**: 100k insert/s vượt xa năng lực một PostgreSQL instance. Cần batch insert, hoặc sharding, hoặc chuyển sang store phù hợp hơn.
 
@@ -239,6 +250,22 @@ Chạy `--describe` hai lần cách 30s, so `CURRENT-OFFSET`.
 Câu hỏi thứ hai: *"lag này tương đương bao nhiêu giây?"* — lag 1 triệu trên topic 100k/s là 10 giây, không phải sự cố.
 
 **Câu trả lời yếu:** "scale thêm consumer" — đây là bẫy của câu hỏi.
+
+---
+
+## Q16. Kafka đã có share group. Khi nào dùng nó thay cho consumer group?
+
+**Điều họ muốn nghe:** bạn biết mình đánh đổi cái gì.
+
+Dùng khi mỗi message là một **việc độc lập**: xử lý lâu, thời gian không đều, không cần thứ tự, và cần nhiều worker hơn số partition. Không dùng khi cần thứ tự theo key.
+
+Ba điểm nên nêu:
+
+1. Record quá số lần giao (mặc định 5) bị bỏ. Muốn giữ lại phải cấu hình DLQ, có từ Kafka 4.4.
+2. Vẫn là at-least-once, consumer vẫn phải idempotent.
+3. Với Spring Kafka, listener ném exception thì mặc định record bị **reject**, không được thử lại.
+
+Chi tiết và kết quả chạy thử ở [14](./14-share-groups.md).
 
 ---
 

@@ -2,6 +2,9 @@
 
 Mọi con số dưới đây đều kèm **lý do**. Đừng copy mà không hiểu — cấu hình đúng phụ thuộc vào workload của bạn.
 
+!!! info "Phiên bản"
+    Giá trị mặc định đối chiếu với tài liệu Kafka 4.4 ngày 2026-12-28. Cột "nên đổi thành" là khuyến nghị khởi điểm của bài này, không phải của Apache Kafka.
+
 ---
 
 ## 1. Producer
@@ -29,11 +32,11 @@ buffer.memory=67108864
 | Config | Vì sao giá trị này |
 |---|---|
 | `acks=all` | Chỉ ACK khi đủ ISR ghi. Bắt buộc với dữ liệu quan trọng |
-| `enable.idempotence=true` | Chống duplicate do network retry. Mặc định từ 3.0 |
+| `enable.idempotence=true` | Chống duplicate do network retry. Mặc định từ 3.0, nhưng **tự tắt trong im lặng** nếu bạn đặt `acks` khác `all`, nên cứ ghi rõ ra |
 | `max.in.flight=5` | Trần khi bật idempotence để vẫn giữ ordering. Cao hơn ⇒ mất ordering khi retry |
 | `max.block.ms=5000` | Fail-fast khi buffer đầy, tránh kéo sập API. Mặc định 60s là quá dài |
-| `linger.ms=10` | Đánh đổi 10ms latency lấy batching tốt hơn. Với luồng đồng bộ, cân nhắc 0–5 |
-| `compression.type=lz4` | Tỷ lệ nén/CPU tốt nhất cho hầu hết payload. `zstd` nén tốt hơn nhưng tốn CPU |
+| `linger.ms=10` | Mặc định là 5 từ Kafka 4.0 (trước đó là 0). Tăng để batch lớn hơn; chỉ hạ về 0 khi đã đo và thấy có lợi |
+| `compression.type=lz4` | Nhẹ CPU, hợp làm điểm khởi đầu. `zstd` thường nén tốt hơn nhưng tốn CPU hơn; đo trên payload thật |
 
 **Kèm theo ở phía broker/topic:**
 
@@ -63,11 +66,17 @@ spring:
         fetch.max.wait.ms: 500
         partition.assignment.strategy: >
           org.apache.kafka.clients.consumer.CooperativeStickyAssignor
-        group.instance.id: ${HOSTNAME}
+        group.instance.id: ${HOSTNAME}      # chỉ khi tên pod ổn định (StatefulSet)
     listener:
       ack-mode: BATCH
       concurrency: 3
       missing-topics-fatal: false
+```
+
+Khối trên dành cho protocol `classic`. Với broker và client 4.x, dùng protocol mới thì **bỏ** ba dòng `session.timeout.ms`, `heartbeat.interval.ms`, `partition.assignment.strategy` và thêm một dòng:
+
+```yaml
+        group.protocol: consumer      # xem bài 09 §5
 ```
 
 ### Cách suy ra `max.poll.records`
@@ -116,13 +125,13 @@ Chỉ đặt `read_committed` khi **thật sự** có producer dùng transaction
 public DefaultErrorHandler errorHandler(KafkaTemplate<Object, Object> template) {
 
     var recoverer = new DeadLetterPublishingRecoverer(template,
-        (record, ex) -> new TopicPartition(record.topic() + ".DLT", record.partition()));
+        (record, ex) -> new TopicPartition(record.topic() + "-dlt", record.partition()));
 
     var backoff = new ExponentialBackOffWithMaxRetries(3);
     backoff.setInitialInterval(1_000L);
     backoff.setMultiplier(2.0);
     backoff.setMaxInterval(10_000L);
-    // Tổng: 1 + 2 + 4 = 7s, an toàn so với ngân sách poll
+    // Chờ 1s, 2s, 4s. Partition đứng im tối đa ~7s cho mỗi record lỗi
 
     var handler = new DefaultErrorHandler(recoverer, backoff);
 
@@ -144,9 +153,11 @@ public DefaultErrorHandler errorHandler(KafkaTemplate<Object, Object> template) 
 Ràng buộc phải kiểm tra:
 
 ```
-Σ backoff + (max.poll.records × p99)  <  max.poll.interval.ms
-7s        + (50 × 0.8s = 40s)         <  300s   ✓
+khoảng backoff dài nhất + (max.poll.records × p99)  <  max.poll.interval.ms
+4s                      + (50 × 0.8s = 40s)         <  300s   ✓
 ```
+
+Không cộng tổng backoff, vì giữa hai lần thử có `poll()`. Xem [06 §2](./06-chien-luoc-error-handling.md).
 
 ---
 
@@ -175,10 +186,10 @@ kafka-topics.sh --create --topic orders \
   --config min.insync.replicas=2 \
   --config retention.ms=604800000 \
   --config cleanup.policy=delete \
-  --config compression.type=producer
+  --config compression.type=producer    # giữ nguyên kiểu nén của producer
 
 # DLT: retention DÀI HƠN topic gốc
-kafka-topics.sh --create --topic orders.DLT \
+kafka-topics.sh --create --topic orders-dlt \
   --partitions 12 \
   --replication-factor 3 \
   --config min.insync.replicas=2 \
@@ -228,7 +239,7 @@ spec:
 
 ```yaml
 # application.yml
-server.shutdown: graceful
+# server.shutdown: graceful   # đã là mặc định ở Spring Boot hiện tại, và chỉ áp dụng cho web server
 spring.lifecycle.timeout-per-shutdown-phase: 60s
 ```
 
@@ -248,7 +259,7 @@ spring.lifecycle.timeout-per-shutdown-phase: 60s
 
 Ràng buộc 2 hơi căng với `session.timeout.ms=45s`: 90s grace + startup > 45s. Trong thực tế, shutdown thường nhanh hơn nhiều so với grace period (grace chỉ là trần). Nếu app shutdown trong 10s và startup 20s thì tổng 30s < 45s ⇒ vẫn đạt.
 
-**Về `cpu limit`**: đừng set. CFS throttling gây pause không lường trước được, làm consumer miss `max.poll.interval` một cách ngẫu nhiên. Set `requests` để scheduler biết, không set `limits`.
+**Về `cpu limit`**: đừng set. CFS throttling tạo ra những khoảng dừng khó lường, làm batch lâu hơn dự tính. Set `requests` để scheduler biết. Nếu tổ chức bắt buộc có limit, theo dõi `container_cpu_cfs_throttled_periods_total`.
 
 ---
 
@@ -279,15 +290,44 @@ Ràng buộc toàn cục:
 
 | Config | Mặc định | Vì sao nguy hiểm | Nên đổi thành |
 |---|---|---|---|
-| `enable.auto.commit` | `true` | Mất dữ liệu khi crash | `false` |
+| `enable.auto.commit` | `true` ở client Java; **Spring Kafka đặt `false`** | Mất dữ liệu nếu xử lý bất đồng bộ hoặc đóng consumer khi batch dở dang ([01 §4](./01-phan-loai-failure-modes.md)) | `false` |
 | `max.poll.records` | `500` | Dễ vượt `max.poll.interval` | 50–100 |
 | `max.block.ms` (producer) | `60000` | Block thread API 60s | 5000 |
 | `auto.offset.reset` | `latest` | Bỏ qua backlog im lặng | `earliest` / `none` |
-| `partition.assignment.strategy` | `RangeAssignor` | Stop-the-world rebalance + phân bổ lệch | `CooperativeStickyAssignor` |
+| `partition.assignment.strategy` | `[Range, CooperativeSticky]`, thực tế chạy Range | Cả group dừng khi rebalance, phân bổ lệch | `CooperativeStickyAssignor`, hoặc `group.protocol=consumer` |
+| `share.auto.offset.reset` (share group) | `latest` | Bỏ qua message có trước khi group được tạo | `earliest`, xem [14](./14-share-groups.md) |
 | `terminationGracePeriodSeconds` (k8s) | `30` | SIGKILL giữa batch | 90 |
-| `connection-timeout` (Hikari) | `30000` | Vượt ngân sách poll | 5000 |
+| `connection-timeout` (Hikari) | `30000` | Mỗi record có thể chờ 30s, nhân với cả batch | 5000 |
 | `min.insync.replicas` | `1` | Vô hiệu hoá `acks=all` | 2 (với RF=3) |
 
 ---
+
+## 9. Cấu hình này từng gây sự cố ra sao
+
+| Cấu hình | Chuyện gì xảy ra | Đọc |
+|---|---|---|
+| Assignor eager + 100 consumer | Group không ổn định, thêm consumer càng tệ | [VGS, 09 §8](./09-rebalance-protocol.md#8-case-production) |
+| Đổi thư viện producer trước mùa cao điểm | Góp phần làm sập luồng ingest | [Honeycomb, 02 §8](./02-producer-side.md#8-case-production) |
+| Số pod không chia hết số partition | Tải lệch giữa các pod | [Grab, 04 §10.2](./04-consumer-side.md#10-case-production) |
+| Filesystem của broker | p999 của produce tới 3 giây | [Allegro, 02 §8](./02-producer-side.md#8-case-production) |
+
+Trước khi đổi một giá trị, kiểm tra giá trị **đang chạy thật**, vì cấu hình trong repo có thể đã bị ghi đè:
+
+```bash
+kafka-configs.sh --bootstrap-server $BS --describe --all \
+  --entity-type topics --entity-name orders
+```
+
+Phía client, tìm dòng `ConsumerConfig values` và `ProducerConfig values` trong log khởi động.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- Apache Kafka 4.4: [Producer](https://kafka.apache.org/44/configuration/producer-configs/), [Consumer](https://kafka.apache.org/44/configuration/consumer-configs/), [Group](https://kafka.apache.org/44/configuration/group-configs/), [Broker configs](https://kafka.apache.org/44/configuration/broker-configs/)
+- Spring Kafka: [Container properties](https://docs.spring.io/spring-kafka/reference/kafka/container-props.html)
+- Spring Boot: [Graceful Shutdown](https://docs.spring.io/spring-boot/reference/web/graceful-shutdown.html)
 
 ➡️ Tiếp theo: [12 — Câu hỏi Senior/Architect](./12-cau-hoi-senior-architect.md)

@@ -2,7 +2,7 @@
 
 Site MkDocs Material, 9 bộ tài liệu backend tiếng Việt, ví dụ Java/Spring. Repo **public**: `thoan4105/public-books`. Push lên `main` là chạy workflow deploy GitHub Pages.
 
-**Việc đang làm:** nâng cấp tài liệu bằng case production thật. Kế hoạch đã viết xong, **chưa sửa bài nào**. Trạng thái mới nhất nằm ở [context/trang-thai.md](../context/trang-thai.md).
+**Việc đang làm:** nâng cấp tài liệu bằng case production thật. Khuôn mẫu đã duyệt; bộ Kafka đã viết xong (đợt 1), tiếp theo là Database. Trạng thái mới nhất nằm ở [context/trang-thai.md](../context/trang-thai.md).
 
 ## Đọc gì trước
 
@@ -22,6 +22,7 @@ mkdocs.yml           Cấu hình và nav; trang mới phải khai báo ở đây
 plans/               Kế hoạch
 context/             Kết quả nghiên cứu, trạng thái
 context/raw/         Text nguồn đã tải; chỉ có ở máy, không vào git
+labs/<bộ>/           Mã chạy được cho bài lab
 drafts/              Bản nháp cá nhân, không vào git
 ```
 

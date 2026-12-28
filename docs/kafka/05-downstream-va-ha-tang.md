@@ -1,8 +1,13 @@
 # 05 — Downstream và hạ tầng: thủ phạm thật sự
 
-> Trong đa số incident tôi từng gặp, Kafka không có lỗi gì. Nó chỉ là nơi **triệu chứng hiện ra**.
+Năm 2017, database của Slack bị nghẽn. Job chạy chậm lại, hàng đợi trong Redis dài ra tới mức hết bộ nhớ. Sau đó database hồi phục, nhưng hàng đợi vẫn kẹt cứng.
 
-Lý do là Kafka có backpressure tự nhiên: consumer chậm thì lag tăng, và lag là thứ được monitor. Còn DB chậm thì thường chỉ hiện lên ở p99 latency mà không ai nhìn.
+Vì sao hết nguyên nhân mà sự cố chưa hết? Case ở [§8](#8-case-production). Bài này nói về những chỗ nằm **sau** consumer, nơi hay là nguyên nhân thật của lag.
+
+!!! info "Phiên bản"
+    Đối chiếu với Spring Boot 4.2, HikariCP và PgBouncer theo tài liệu ngày 2026-12-28.
+
+Kafka hay bị nghi oan vì Kafka có backpressure tự nhiên: consumer chậm thì lag tăng, và lag là thứ được monitor. Còn DB chậm thì thường chỉ hiện lên ở p99 latency mà không ai nhìn.
 
 ---
 
@@ -42,7 +47,7 @@ Và ở phía DB:
 
 Đây là chỗ hay vỡ khi scale: 20 pod × pool 10 = 200 connection, trong khi PostgreSQL mặc định `max_connections=100`. Kết quả là pod mới không kết nối được, pod cũ vẫn chạy ⇒ triệu chứng "scale lên thì lag tăng".
 
-Với số lượng pod lớn, cân nhắc PgBouncer ở chế độ transaction pooling. Nhưng lưu ý: transaction pooling **không tương thích** với prepared statement ở chế độ mặc định của JDBC — phải set `prepareThreshold=0` hoặc dùng `protocolVersion` phù hợp.
+Với số lượng pod lớn, cân nhắc PgBouncer ở chế độ transaction pooling. Với prepared statement của JDBC, PgBouncer hỗ trợ ở chế độ này từ bản 1.21 khi `max_prepared_statements` khác 0. Dùng bản **mới hơn 1.26.1**, vì từ 1.21.0 tới 1.26.1 có lỗ hổng CVE-2026-145681 đúng ở tính năng này. Bản cũ hơn 1.21 thì phải đặt `prepareThreshold=0` trong JDBC URL.
 
 ### Chẩn đoán
 
@@ -189,7 +194,6 @@ Cấu hình đúng:
 
 ```yaml
 # application.yml
-server.shutdown: graceful
 spring.lifecycle.timeout-per-shutdown-phase: 60s
 ```
 
@@ -199,12 +203,17 @@ spec:
   terminationGracePeriodSeconds: 90     # > 60s ở trên
 ```
 
-Lỗi kinh điển: để `terminationGracePeriodSeconds` mặc định **30s** trong khi batch mất 45s ⇒ SIGKILL giữa chừng ⇒ **mất message mỗi lần rolling deploy**, đều đặn, không ai biết.
+`server.shutdown=graceful` hay được khuyên thêm vào đây, nhưng nó chỉ điều khiển **web server** (và đã là mặc định ở Spring Boot hiện tại). Listener container dừng theo cơ chế lifecycle riêng của Spring, không phụ thuộc cấu hình đó.
+
+Lỗi kinh điển: để `terminationGracePeriodSeconds` mặc định **30s** trong khi batch mất 45s ⇒ SIGKILL giữa chừng. Hậu quả tuỳ cách commit:
+
+- Commit **sau** khi xử lý (mặc định của Spring Kafka) ⇒ batch dở được xử lý lại ⇒ **trùng lặp** mỗi lần deploy
+- Đã commit **trước** khi xử lý xong, ví dụ đẩy việc sang thread khác ([04 §6](./04-consumer-side.md)) ⇒ **mất message**
 
 ### Vì sao khó phát hiện?
 
 - Chỉ xảy ra lúc deploy
-- Mỗi lần chỉ mất vài chục message
+- Mỗi lần chỉ ảnh hưởng một batch
 - Lag = 0 sau đó (nếu commit đã xảy ra) hoặc duplicate (nếu chưa) — cả hai đều không alert
 - Không tái hiện được ở môi trường test vì test không rolling deploy
 
@@ -246,11 +255,54 @@ Bước 4 quan trọng: nó trigger rebalance **ngay lập tức** thay vì ch�
 
 ## 7. Nguyên tắc rút ra
 
-1. **Kafka lag là chỉ báo sức khoẻ downstream**, không phải chỉ báo sức khoẻ Kafka.
+1. **Lag tăng thì nhìn downstream trước**, rồi mới tới Kafka.
 2. **Mọi I/O trong listener phải có timeout.** Đây là điều kiện tồn tại của consumer.
 3. **Đo trước khi scale.** Contention làm scale phản tác dụng.
 4. **Graceful shutdown phải được kiểm chứng thật**, không phải giả định. Test bằng cách kill pod trong lúc có tải và đối chiếu số lượng.
 
 ---
+
+## 8. Case production
+
+### Slack: database đã khoẻ, hàng đợi vẫn kẹt
+
+**Bối cảnh.** Hệ thống job của Slack, bài viết tháng 12/2017: 1,4 tỷ job mỗi ngày, cao điểm 33.000 job mỗi giây. Lúc đó hàng đợi nằm hoàn toàn trong Redis.
+
+**Triệu chứng.** Database tranh chấp tài nguyên, job chạy chậm, hàng đợi dài ra tới khi Redis chạm giới hạn bộ nhớ. Từ đó không thêm được job mới. Database hồi phục rồi mà hàng đợi **vẫn không chạy**, phải can thiệp tay.
+
+**Cơ chế.** Lấy job *ra* khỏi hàng đợi cũng cần một ít bộ nhớ Redis. Khi bộ nhớ đã hết, không vào được mà cũng không ra được. Hai điểm khác làm hệ thống khó cứu:
+
+- Chi phí lấy job tăng theo độ dài hàng đợi, nên càng tồn càng chậm.
+- Mỗi worker thêm vào lại tạo thêm tải cho Redis. Scale lên làm tình hình tệ hơn, đúng nguyên tắc ở §2.
+
+**Cách xử lý.** Đặt Kafka **trước** Redis, không thay thế Redis:
+
+```
+ứng dụng → Kafkagate (HTTP → Kafka) → Kafka → JQRelay → Redis → worker
+```
+
+- Tồn đọng nằm trên đĩa của Kafka thay vì trong bộ nhớ Redis.
+- JQRelay giới hạn tốc độ chuyển job, và chỉ commit offset **sau khi** ghi được vào Redis.
+- Redis lỗi thì JQRelay thử lại vô hạn. Lỗi của riêng một job thì job đó được đưa lại vào Kafka để không chặn những job sau.
+- Triển khai bằng cách ghi song song hai đường rồi so số lượng, và gửi một job kiểm tra vào từng partition mỗi phút.
+
+**Áp vào hệ thống của bạn.**
+
+- Với mỗi chỗ chứa có giới hạn (Redis, pool, queue trong bộ nhớ), hỏi: *khi nó đầy, việc lấy ra có còn chạy được không?*
+- Đặt `maxmemory` của Redis và alert từ sớm, đừng đợi chạm trần.
+- Tách hai loại lỗi như JQRelay: hạ tầng hỏng thì dừng và thử lại mãi ([06 §5](./06-chien-luoc-error-handling.md)), dữ liệu hỏng thì đẩy riêng ra.
+- Job kiểm tra định kỳ trên từng partition phát hiện được cả stuck lẫn mất message mà không cần traffic thật.
+
+**Giới hạn.** Họ chọn `acks` chỉ chờ leader và cho phép unclean leader election, tức chấp nhận mất một số job hiếm hoi để đổi lấy tính sẵn sàng. Đừng chép hai lựa chọn đó cho đơn hàng hay thanh toán ([03 §5](./03-broker-side.md)). Cấu hình trong bài là của Kafka 0.10.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- Slack: [Scaling Slack's Job Queue](https://slack.engineering/scaling-slacks-job-queue/)
+- PgBouncer: [Configuration](https://www.pgbouncer.org/config.html) — `max_prepared_statements`
+- Spring Boot: [Graceful Shutdown](https://docs.spring.io/spring-boot/reference/web/graceful-shutdown.html)
 
 ➡️ Tiếp theo: [06 — Chiến lược error handling](./06-chien-luoc-error-handling.md)

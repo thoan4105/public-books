@@ -1,5 +1,10 @@
 # 01 — Phân loại failure modes: Stuck / Slow / Skipped / Never-arrived
 
+Hai sự cố có cùng biểu hiện "khách không nhận được email". Ở vụ thứ nhất, lag tăng tới hàng triệu và ai cũng thấy. Ở vụ thứ hai, lag bằng 0, mọi biểu đồ đều xanh. Cách xử lý vụ thứ nhất không giúp gì cho vụ thứ hai, nên việc đầu tiên là biết mình đang ở loại nào.
+
+!!! info "Phiên bản"
+    Đối chiếu với Kafka 4.4 và Spring Kafka 4.x ngày 2026-12-28. Ba tình huống auto-commit ở §4 là kết quả chạy thử thật.
+
 ## 1. Bảng phân loại
 
 | Loại | Bản chất | Message ở đâu | Lag hiển thị | Mức nguy hiểm | Có tự phục hồi? |
@@ -127,20 +132,23 @@ Pod nhận `SIGTERM` (rolling deploy, HPA scale-in, node drain, spot instance re
 
 Điều làm nó đặc biệt nguy hiểm: nó **chỉ mất khi deploy**, nên trên môi trường test (không deploy) sẽ không bao giờ tái hiện được.
 
-### Nguyên nhân 2: `enable.auto.commit=true`
+### Nguyên nhân 2: `enable.auto.commit=true` dùng sai chỗ
 
-Auto-commit chạy theo timer (`auto.commit.interval.ms`, mặc định 5s) bên trong lời gọi `poll()`. Nó commit **offset của batch trước đó**, hoàn toàn không quan tâm business logic đã xong hay chưa.
+Có một cách giải thích hay gặp: auto-commit chạy theo đồng hồ nên có thể commit giữa lúc batch đang xử lý dở. Với vòng lặp một thread thì **không phải vậy**. Auto-commit chỉ chạy bên trong `poll()` và `close()`, và nó commit vị trí của những record đã trả về ở lần `poll()` trước. Nếu bạn xử lý xong cả batch rồi mới `poll()` tiếp, những gì được commit đều đã xử lý xong.
 
-Kịch bản mất dữ liệu:
+Dữ liệu chỉ mất khi giả định đó bị phá. Chạy thử với 30 record, `max.poll.records=10`, `auto.commit.interval.ms=100`:
 
-```
-t=0    poll() trả về records 100–199
-t=1s   xử lý tới record 120
-t=5s   poll() tiếp theo → auto-commit offset 200 (!)
-       — nhưng thực tế mới xử lý tới 120
-t=6s   pod crash
-→ consumer mới bắt đầu từ 200. Records 121–199 mất vĩnh viễn.
-```
+| Tình huống | Đã xử lý | Đã commit | Kết quả |
+|---|---|---|---|
+| Xử lý tuần tự, chết giữa batch | 5 / 10 | Chưa commit gì | Xử lý lại, **không mất** |
+| Ném exception sau record 3, rồi `close()` | 3 / 10 | **10** | Mất 7 record |
+| Đẩy sang thread khác, tiếp tục `poll()` | 0 | **20** | Mất toàn bộ nếu process chết |
+
+Dòng thứ hai dễ dính nhất: `try (var consumer = ...)` tự gọi `close()` khi có exception, và `close()` commit luôn cả phần chưa xử lý.
+
+Spring Kafka đặt `enable.auto.commit=false` khi bạn không cấu hình gì, và container tự commit sau khi listener xong. Rủi ro này chủ yếu nằm ở code dùng `KafkaConsumer` trực tiếp, hoặc ở ứng dụng Spring có ai đó bật lại auto-commit.
+
+Tài liệu của Jepsen từng nêu cách giải thích sai ở trên, rồi đính chính vào tháng 11/2024. Họ cũng lưu ý client ở ngôn ngữ khác có thể hành xử khác client Java.
 
 ### Nguyên nhân 3: Nuốt exception trong listener
 
@@ -181,7 +189,7 @@ Xem [03 §2](./03-broker-side.md). Consumer nhảy thẳng tới cuối log, **b
 
 ### Cách phát hiện loại C
 
-Không có cách nào từ phía Kafka. Bắt buộc phải **đối chiếu số lượng nghiệp vụ**:
+Không có metric nào của Kafka cho biết điều này. Phải **đối chiếu số lượng nghiệp vụ**:
 
 ```sql
 -- Reconciliation job chạy định kỳ
@@ -230,5 +238,29 @@ Lời giải duy nhất đúng về mặt lý thuyết là **transactional outbo
 | Duplicate ở downstream + lag không giảm | A (rebalance loop — đặc trưng kép) |
 
 ---
+
+## 7. Case thật thuộc loại nào
+
+| Loại | Case | Đọc |
+|---|---|---|
+| A. Stuck | Cloudflare: consumer chờ ở partition đã bị thu hồi, health check vẫn xanh | [10 §9](./10-observability-va-runbook.md#9-case-production) |
+| A. Stuck | Very Good Security: group rebalance liên tục, `CommitFailedError` | [09 §8](./09-rebalance-protocol.md#8-case-production) |
+| B. Slow | trivago: CPU 10% mà lag vẫn tăng | [04 §10](./04-consumer-side.md#10-case-production) |
+| B. Slow | Slack: DB nghẽn làm hàng đợi phía trước đầy | [05 §8](./05-downstream-va-ha-tang.md#8-case-production) |
+| D. Never arrived | Honeycomb: 40–50% event bị từ chối trước khi vào Kafka | [02 §8](./02-producer-side.md#8-case-production) |
+
+Chưa tìm được postmortem công khai nào mô tả rõ loại C. Điều này không có nghĩa là nó hiếm: loại C vốn không để lại dấu vết, nên hãy dựa vào job đối soát ở §4 thay vì chờ có người báo.
+
+Muốn tự thấy loại A, làm [lab 1 và 2](./15-lab.md).
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-28.
+
+- Apache Kafka 4.4: [Consumer configs](https://kafka.apache.org/44/configuration/consumer-configs/)
+- Jepsen: [Bufstream 0.1.0](https://jepsen.io/analyses/bufstream-0.1.0) — phần đính chính về auto-commit
+- Spring Kafka: [Container properties](https://docs.spring.io/spring-kafka/reference/kafka/container-props.html)
 
 ➡️ Tiếp theo: [02 — Producer side](./02-producer-side.md)
