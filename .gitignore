@@ -16,3 +16,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Bản text nguồn đã tải để đọc offline (có bản quyền, không publish)
+/context/raw/
