@@ -1,12 +1,12 @@
 ---
 title: Phụ lục B — Nguồn tham khảo
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # B. Nguồn tham khảo
 
-Tổng hợp từ mục "Nguồn tham khảo" của các chương, chỉ gồm nguồn thực sự được dùng. Mọi nguồn được truy cập trong khoảng 2026-10-07 tới 2026-10-08. Ledger đầy đủ (claim → nguồn → trạng thái) nằm ở `.techdoc/claims.md`.
+Tổng hợp từ mục "Nguồn tham khảo" của các chương, chỉ gồm nguồn thực sự được dùng. Nguồn ở B.1–B.7 được truy cập trong khoảng 2026-10-07 tới 2026-10-08; nguồn ở B.8 truy cập ngày 2026-12-29. Ledger đầy đủ (claim → nguồn → trạng thái) nằm ở `.techdoc/claims.md`.
 
 ## B.1 Tài liệu chính thức RabbitMQ
 
@@ -154,3 +154,19 @@ Tổng hợp từ mục "Nguồn tham khảo" của các chương, chỉ gồm n
 - HiveMQ — 200 million concurrent connections (claim của vendor): https://www.hivemq.com/news/hivemq-achieves-200-million-concurrent-connections-mqtt-platform/
 - EMQX — Mosquitto pros and cons (nguồn từ đối thủ cạnh tranh): https://www.emqx.com/en/blog/mosquitto-mqtt-broker-pros-cons-tutorial-and-modern-alternatives
 - StreamNative — Perspective on Pulsar's performance compared to Kafka: https://streamnative.io/blog/perspective-on-pulsars-performance-compared-to-kafka
+
+## B.8 Nguồn thêm khi cập nhật lên RabbitMQ 4.4 (2026-12-29)
+
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md
+- RabbitMQ — Release notes 4.3.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.3.0.md
+- RabbitMQ — Release notes 3.8.15: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/3.8.15.md
+- RabbitMQ — Release notes 3.8.17: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/3.8.17.md
+- RabbitMQ docs — Modulus Hash Exchange: https://www.rabbitmq.com/docs/modulus-hash-exchange
+- RabbitMQ blog — Quorum queues and why disks matter (2020): https://www.rabbitmq.com/blog/2020/04/21/quorum-queues-and-why-disks-matter
+- Spring AMQP — What's New 4.2: https://docs.spring.io/spring-amqp/reference/whats-new.html
+- Spring AMQP issue #3744 (`setDelayLong` trên quorum queue 4.4): https://github.com/spring-projects/spring-amqp/issues/3744
+- CircleCI — Postmortem May 21, 2021: https://discuss.circleci.com/t/postmortem-may-21-2021-delay-in-starting-docker-jobs-machine-remote-docker-environments-blocked/40274
+- Prequel — Why We Ditched RabbitMQ (2023): https://www.prequel.co/blog/sql-maxis-why-we-ditched-rabbitmq-and-replaced-it-with-a-postgres-queue
+- Hacker News — thảo luận bài của Prequel: https://news.ycombinator.com/item?id=35526846
+- CloudAMQP — Monitoring RabbitMQ in production (2026): https://www.cloudamqp.com/blog/monitoring-rabbitmq-in-production/
+- PostgreSQL 19 — SELECT: https://www.postgresql.org/docs/19/sql-select.html

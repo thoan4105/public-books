@@ -2,7 +2,7 @@
 title: Vận hành production — quan sát, bảo mật, Kubernetes
 chapter: 9
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 9. Vận hành production — quan sát, bảo mật, Kubernetes
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - Health check nào dùng làm probe, cái nào không được dùng?
 > - Những thiết lập bảo mật nào bắt buộc trước khi mở broker ra mạng?
 > - Cluster Operator và Messaging Topology Operator làm gì cho bạn?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2 ngày 2026-12-29; tên metric và lệnh CLI trong bài được kiểm tra trên một node thật.
 
 ## 9.1 Khái niệm & bài toán gốc
 
@@ -53,24 +56,31 @@ Các tên dưới đây có trong danh sách metric chính thức của plugin:
 | Bộ nhớ, đĩa | `rabbitmq_process_resident_memory_bytes` so với `rabbitmq_resident_memory_limit_bytes`; `rabbitmq_disk_space_available_bytes` | Gần ngưỡng alarm (chương 7) |
 | File descriptor | `rabbitmq_process_open_fds` so với `rabbitmq_process_max_fds` | > 80% |
 | Raft | `rabbitmq_raft_term`, `rabbitmq_raft_commit_index`, `rabbitmq_raft_last_written_index` | Term tăng nhanh (bầu lại leader liên tục); khoảng cách last_written_index − commit_index tăng dần (follower ghi không kịp: đĩa chậm hoặc mạng) |
+| Trạng thái alarm | `rabbitmq_alarms_memory_used_watermark`, `rabbitmq_alarms_free_disk_space_watermark` | Bằng 1 là gọi người trực ngay |
+| Số consumer | `rabbitmq_detailed_queue_consumers` (từ `/metrics/detailed`, họ `queue_consumer_count`) | Bằng 0 ở queue quan trọng |
 
-Một số bộ rule cộng đồng dùng metric trạng thái alarm, nhưng danh sách metric chính thức mà mình đối chiếu không liệt kê metric này. Hãy kiểm tra `/metrics` của phiên bản bạn chạy trước khi viết rule; nếu không có, alert theo `rabbitmq-diagnostics check_local_alarms` hoặc theo khoảng cách tới ngưỡng ở dòng bộ nhớ/đĩa phía trên. Tương tự, mình không tìm được metric chính thức cho "số replica của quorum queue đang online". Dùng `rabbitmq-diagnostics check_if_node_is_quorum_critical` (mục 9.2.3) hoặc HTTP API để kiểm tra.
+Hai metric alarm không có trong danh sách chính thức, nhưng node 4.4.2 có xuất ra và chuyển sang 1 khi mình bật memory alarm. Vì không nằm trong danh sách, hãy kiểm tra lại sau mỗi lần nâng cấp: `curl -s localhost:15692/metrics | grep rabbitmq_alarms`.
+
+Mình không tìm được metric chính thức cho "số replica của quorum queue đang online". Dùng `rabbitmq-diagnostics check_if_node_is_quorum_critical` (mục 9.2.3) hoặc HTTP API để kiểm tra.
 
 Management plugin vẫn thu thập số liệu mặc định. Nếu đã có Prometheus và cần giảm tải cho broker, docs chỉ hai key: `management_agent.disable_metrics_collector = true` (tắt thu thập) hoặc `management.disable_stats = true` (tắt tổng hợp, giữ HTTP API). Lưu ý: KEDA với các mode khác `QueueLength` cần HTTP API ([chương 10](./10-usecase-task-queue.md)).
 
-### 9.2.3 Health check
+### 9.2.3 Health check {#923}
 
 Docs đưa ra một thang kiểm tra, từ rẻ tới đắt:
 
 1. `rabbitmq-diagnostics ping`: runtime sống, gần như không có dương tính giả.
 2. `rabbitmq-diagnostics status`.
-3. `rabbitmq-diagnostics check_running` + `check_local_alarms`.
+3. `rabbitmq-diagnostics check_running` + `check_alarms`.
 4. `rabbitmq-diagnostics check_port_connectivity`: mọi listener nhận TCP.
 5. `rabbitmq-diagnostics check_virtual_hosts`.
 
+!!! warning "`check_local_alarms` không còn kiểm tra gì"
+    Nhiều hướng dẫn cũ dùng `rabbitmq-diagnostics check_local_alarms`. Trên 4.4.2 lệnh này là lệnh rỗng: mình bật memory alarm thật, nó vẫn báo "no local alarms" và trả mã 0. Hãy đổi mọi script sang `check_alarms`, lệnh này trả mã khác 0 khi có alarm.
+
 Các lệnh CLI này tham gia Erlang distribution (kênh liên lạc nội bộ giữa các Erlang VM: lệnh CLI khởi động một node Erlang tạm thời rồi kết nối vào node RabbitMQ), nên tốn CPU, và giả định node đã khởi động xong, đã nhập lại cluster. Docs vì vậy **không khuyến nghị dùng chúng làm liveness probe**: probe thất bại trong lúc node đang đồng bộ sau restart sẽ làm Kubernetes giết node, rồi node lại restart, thành vòng lặp. Cluster Operator dùng **TCP readiness probe trên cổng AMQP** và **không đặt liveness probe**. `rabbitmq-diagnostics node_health_check` cũ đã deprecated và không làm gì.
 
-Trước khi tắt một node để bảo trì, `rabbitmq-diagnostics check_if_node_is_quorum_critical` cho biết việc tắt node đó có làm quorum queue, stream hay thành phần nội bộ nào mất đa số không. `rabbitmq-upgrade drain` đưa node vào chế độ bảo trì: ngừng nhận client, đóng connection hiện có và chuyển leader của quorum queue sang node khác trước khi tắt.
+Trước khi tắt một node để bảo trì, `rabbitmq-diagnostics check_if_node_is_quorum_critical` cho biết việc tắt node đó có làm quorum queue, stream hay thành phần nội bộ nào mất đa số không. `check_for_quorum_queues_without_an_elected_leader` tìm quorum queue đang không có leader. `rabbitmq-upgrade drain` đưa node vào chế độ bảo trì: ngừng nhận client, đóng connection hiện có và chuyển leader của quorum queue sang node khác trước khi tắt.
 
 ### 9.2.4 Bảo mật
 
@@ -93,7 +103,7 @@ Checklist production: mỗi node tối thiểu 4 core và 4 GiB RAM, không ch�
 
 Trước khi nâng cấp, kiểm tra **deprecated features**. Mỗi tính năng đi qua bốn giai đoạn: cho phép mặc định → từ chối mặc định → ngắt kết nối → loại bỏ. `rabbitmq-diagnostics list_deprecated_features` (và `GET /api/deprecated-features/used`) cho biết tính năng nào đang được dùng. Đặt `deprecated_features.permit.<tên> = false` trên môi trường staging để thử hệ thống như thể tính năng đó đã bị bỏ.
 
-## 9.3 Ví dụ thực tế
+## 9.3 Ví dụ thực tế {#93}
 
 Bối cảnh: cluster 3 node trên Kubernetes phục vụ khoảng 40 service, 200 queue, 1.500 connection lúc cao điểm. Đội platform cần bộ alert tối thiểu và quy trình go-live.
 
@@ -148,6 +158,14 @@ groups:
     expr: delta(rabbitmq_raft_term[10m]) > 400
     for: 10m
     labels: { severity: warning }
+  - alert: RabbitResourceAlarm
+    expr: rabbitmq_alarms_memory_used_watermark == 1 or rabbitmq_alarms_free_disk_space_watermark == 1
+    labels: { severity: page }
+  # Queue quan trọng mất hết consumer. Scrape /metrics/detailed?family=queue_consumer_count&family=queue_coarse_metrics
+  - alert: RabbitQueueNoConsumers
+    expr: rabbitmq_detailed_queue_consumers{queue=~"orders|payments"} == 0
+    for: 2m
+    labels: { severity: page }
   # Backlog từng queue quan trọng: scrape /metrics/detailed?family=queue_coarse_metrics
   - alert: RabbitCriticalQueueBacklog
     expr: deriv(rabbitmq_detailed_queue_messages_ready{queue=~"orders|payments"}[15m]) > 0
@@ -158,6 +176,7 @@ groups:
 Lý do thiết kế:
 
 - **Watermark tuyệt đối 5 GB trên limit 8 Gi**: chừa chỗ cho phần bộ nhớ Erlang ngoài phần được theo dõi và cho hệ điều hành, tránh bị OOM-kill trước khi alarm kịp bật (chương 7).
+- **Alert số consumer bằng 0**: đây là tín hiệu [CircleCI đã bỏ lỡ](./05-consumer-flow.md#case-circleci). Họ có alert backlog, nhưng nó báo sau 7 giờ và chỉ báo một lần. Metric gộp `rabbitmq_queue_consumers` không thay được, vì nó cộng mọi queue.
 - **Disk limit 8 GB** ≈ RAM của pod, theo khuyến nghị docs.
 - **Alert dựa trên tỉ lệ và xu hướng, không dựa trên giá trị tuyệt đối của backlog toàn cluster**: backlog tổng gộp 200 queue không có nghĩa. Alert backlog theo từng queue quan trọng được đặt riêng qua `/metrics/detailed`.
 - **Ngưỡng 100 redelivery/giây và 400 lần đổi term/10 phút** là giá trị khởi điểm cho cluster cỡ này; phải hiệu chỉnh theo baseline của bạn. Một lần restart node có kế hoạch cũng làm nhiều quorum queue bầu lại leader, nên silence alert Raft khi bảo trì.
@@ -195,6 +214,14 @@ Checklist go-live rút gọn: xoá `guest`; TLS; một user cho mỗi service v�
 - **Triệu chứng**: một service bị tấn công hoặc lỗi tạo hàng chục nghìn queue, broker chậm toàn cục. **Nguyên nhân**: không có vhost/user limits. **Phát hiện**: metric `rabbitmq_queues` tăng vọt. **Khắc phục**: `set_vhost_limits max-queues`, `set_user_limits`.
 - **Triệu chứng**: tắt một node để bảo trì làm vài queue ngừng nhận message. **Nguyên nhân**: quorum queue đó đã mất một replica trước đó; tắt thêm node làm mất đa số. **Phát hiện**: `rabbitmq-diagnostics check_if_node_is_quorum_critical` trước khi tắt. **Khắc phục**: đưa node chứa replica thiếu trở lại, hoặc `rabbitmq-queues grow` nếu có node khác chưa chứa replica, rồi mới bảo trì.
 
+### Case production: đọc ở đâu
+
+Case về giám sát của bộ này là [CircleCI, chương 5](./05-consumer-flow.md#case-circleci). Ba câu hỏi rút ra để kiểm tra hệ thống của bạn:
+
+1. Queue quan trọng mất hết consumer lúc 3 giờ sáng thì sau bao lâu có người bị gọi?
+2. Alert backlog có báo lại khi queue *tiếp tục* tăng không, hay chỉ báo một lần lúc vượt ngưỡng?
+3. Alert đó có gọi được người, hay chỉ gửi vào một kênh chat?
+
 ## 9.7 Câu hỏi Senior/Architect
 
 1. Vì sao `rabbitmq_queue_messages_ready` từ `/metrics` không đủ để alert backlog? *Ý chính*: gộp mọi queue; dùng detailed/per-object có chọn lọc.
@@ -218,3 +245,9 @@ Checklist go-live rút gọn: xoá `guest`; TLS; một user cho mỗi service v�
 - RabbitMQ docs — Production Checklist: https://www.rabbitmq.com/docs/production-checklist
 - RabbitMQ Cluster Operator — Using the operator: https://www.rabbitmq.com/kubernetes/operator/using-operator
 - RabbitMQ Messaging Topology Operator: https://www.rabbitmq.com/kubernetes/operator/using-topology-operator
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- CloudAMQP — Monitoring RabbitMQ in production (2026-10-12): https://www.cloudamqp.com/blog/monitoring-rabbitmq-in-production/
+- RabbitMQ docs — Prometheus (4.4): https://www.rabbitmq.com/docs/prometheus
+- CircleCI — Postmortem May 21, 2021: https://discuss.circleci.com/t/postmortem-may-21-2021-delay-in-starting-docker-jobs-machine-remote-docker-environments-blocked/40274

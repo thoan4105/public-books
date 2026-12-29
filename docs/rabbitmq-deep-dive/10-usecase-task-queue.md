@@ -2,7 +2,7 @@
 title: Use case — task queue & xử lý job nền
 chapter: 10
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 10. Use case — task queue & xử lý job nền
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - Kafka share group thay đổi phép so sánh tới đâu?
 > - Job queue trên Redis (Sidekiq, BullMQ) và SQS đặt ở đâu trên bản đồ?
 > - Priority, job dài, scheduled job và autoscaling worker được thiết kế thế nào trên RabbitMQ?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2, Kafka 4.4.0 và Spring AMQP 4.2 ngày 2026-12-29. Từ RabbitMQ 4.4, job hẹn giờ không còn cần plugin.
 
 ## 10.1 Khái niệm & bài toán gốc
 
@@ -54,7 +57,7 @@ Chương này thêm bốn phần chỉ có lý do tồn tại trong task queue: 
 Khi job "người dùng đang chờ" và job "batch đêm" dùng chung worker, cần ưu tiên. RabbitMQ có hai cách triển khai, và hành vi phụ thuộc loại queue:
 
 - **Classic queue**: bật bằng `x-max-priority` (1–255). Docs khuyến nghị chỉ 2–4 mức vì mỗi mức tốn thêm tài nguyên. Classic queue luân phiên giữa các mức priority nên message priority thấp không bị bỏ đói hoàn toàn.
-- **Quorum queue**: ở 4.0–4.2 chỉ có hai mức (0–4 là thường, lớn hơn 4 là cao). Ở **4.3**, priority luôn bật với **32 mức strict** (0–31), mặc định 4, bỏ qua `x-max-priority`. Strict nghĩa là message priority thấp *có thể bị bỏ đói* khi luồng priority cao không ngớt. Docs 4.3 khuyến nghị dùng queue riêng cho từng lớp nếu starvation là vấn đề, và giữ số mức priority ở mức một chữ số thấp.
+- **Quorum queue**: ở 4.0–4.2 chỉ có hai mức (0–4 là thường, lớn hơn 4 là cao). Từ **4.3**, priority luôn bật với **32 mức strict** (0–31), mặc định 4, bỏ qua `x-max-priority`. Strict nghĩa là message priority thấp *có thể bị bỏ đói* khi luồng priority cao không ngớt. Docs 4.3 khuyến nghị dùng queue riêng cho từng lớp nếu starvation là vấn đề, và giữ số mức priority ở mức một chữ số thấp.
 
 Priority chỉ có tác dụng khi có message để chọn: nếu prefetch cao, message priority thấp đã nằm sẵn trong buffer của worker trước khi job priority cao tới. **Priority cần prefetch thấp và manual ack**: với automatic ack, prefetch không giới hạn gì, broker đẩy message đi ngay nên không còn gì để sắp theo priority. Priority cũng chỉ quyết định message nào được giao *tiếp theo*; nó không giành lại worker đang bận với một job dài.
 
@@ -62,18 +65,19 @@ Trong nhiều hệ thống, **queue riêng cho từng lớp** (`jobs.interactive
 
 ### 10.2.3 Job dài
 
-Job vài phút tới vài chục phút đòi hỏi ba điều. Prefetch = 1. Consumer timeout của queue lớn hơn thời gian job dài nhất (mặc định 30 phút; ở 4.3 timeout chỉ được thực thi trên quorum queue, chương 5). Và job phải idempotent hoặc có checkpoint, vì worker chết ở phút thứ 19 thì job làm lại từ đầu.
+Job vài phút tới vài chục phút đòi hỏi ba điều. Prefetch = 1. Consumer timeout của queue lớn hơn thời gian job dài nhất (mặc định 30 phút; từ 4.3 timeout chỉ được thực thi trên quorum queue, chương 5). Job luôn vượt timeout sẽ được giao lại mãi, vì hết timeout không tính vào delivery limit. Và job phải idempotent hoặc có checkpoint, vì worker chết ở phút thứ 19 thì job làm lại từ đầu.
 
 Khi job dài hơn khoảng 30 phút, có nhiều bước với trạng thái trung gian, hoặc cần chờ sự kiện bên ngoài, task queue không còn là công cụ đúng: worker chết ở phút 29 nghĩa là mất 29 phút công và chạy lại từ đầu, còn consumer timeout phải nới tới mức không còn phát hiện được worker treo. Lúc đó cần một workflow engine như Temporal hoặc Airflow, nơi trạng thái của từng bước được lưu bền. RabbitMQ vẫn có thể là nơi giao *từng bước*, nhưng không nên là nơi giữ *trạng thái của cả workflow*.
 
-### 10.2.4 Scheduled và delayed job
+### 10.2.4 Scheduled và delayed job {#1024}
 
-"Gửi nhắc nhở sau 24 giờ" là một job có thời điểm. Tính tới 2026-10, bản open source không có publish-with-delay đóng gói sẵn (chương 6, mục 6.2.5): plugin delayed message exchange đã bị archive, delayed queue ở 4.2 chỉ có trong Tanzu, còn delay native cho quorum queue dự kiến ở 4.4. Các lựa chọn:
+"Gửi nhắc nhở sau 24 giờ" là một job có thời điểm. Các lựa chọn:
 
+- **Hẹn giờ giao của quorum queue (từ 4.4)**: `setDeliveryTime(...)`, mỗi message một giờ riêng, không cần plugin ([chương 6, mục 6.2.5](./06-failure-handling-dlx.md#625)). Hợp khi đã gửi thì không cần sửa hay huỷ.
 - **TTL + DLX theo mức trễ cố định**: hợp với vài mức trễ chuẩn (15 phút, 1 giờ, 24 giờ).
 - **Lưu lịch trong DB + scheduler publish khi tới hạn**: hợp với thời điểm tuỳ ý và số lượng lớn; DB là nguồn sự thật, RabbitMQ chỉ giao việc khi tới giờ.
 
-Với lịch hẹn tuỳ ý (mỗi job một thời điểm khác nhau), mình chọn cách thứ hai. Queue không phải là cấu trúc dữ liệu đúng cho "lấy các job có thời điểm ≤ bây giờ", còn một index trên cột thời gian thì đúng.
+Câu hỏi để chọn: **người dùng có đổi hoặc huỷ lịch được không?** Có thì lưu ở DB. Không, và thời gian chờ tính bằng phút tới vài ngày, thì hẹn giờ của quorum queue gọn hơn. Với lịch sửa được hoặc hàng triệu lịch nhiều tháng, queue không phải là cấu trúc dữ liệu đúng cho "lấy các job có thời điểm ≤ bây giờ", còn một index trên cột thời gian thì đúng.
 
 ### 10.2.5 Autoscaling worker theo độ sâu queue
 
@@ -164,7 +168,7 @@ Lý do thiết kế:
 
 | Công nghệ | Cơ chế chia việc | Khi nào thắng | Khi nào thua | Chi phí vận hành |
 |---|---|---|---|---|
-| RabbitMQ (quorum queue) | Queue, ack từng message, prefetch | Job thời gian biến động; cần priority, retry topology, DLQ, routing nhiều loại worker | Cần replay job cũ; throughput một queue rất cao (chia queue); không có delayed/scheduled job sẵn ở bản OSS (phải tự dựng TTL+DLX hoặc DB+scheduler); retry ladder phải tự khai báo topology, trong khi Sidekiq/BullMQ có retry và lịch hẹn ngay trong thư viện | Trung bình: tự vận hành broker |
+| RabbitMQ (quorum queue) | Queue, ack từng message, prefetch | Job thời gian biến động; cần priority, retry topology, DLQ, routing nhiều loại worker | Cần replay job cũ; throughput một queue rất cao (chia queue); hẹn giờ giao chỉ có từ 4.4 và không sửa, không huỷ được từng lịch; retry ladder phải tự khai báo topology, trong khi Sidekiq/BullMQ có retry và lịch hẹn ngay trong thư viện | Trung bình: tự vận hành broker |
 | Kafka consumer group | Partition gán cho một consumer | Job đã là sự kiện trên Kafka, thời gian xử lý đều, cần thứ tự theo key | Head-of-line blocking; worker ≤ partition; không có retry/DLQ sẵn | Cao nếu chưa có Kafka |
 | Kafka share group (production-ready từ 4.2) | Nhiều consumer đọc chung partition, ack từng record (Accept/Release/Reject; Renew từ 4.2) | Đã có Kafka, muốn job nằm cạnh dữ liệu sự kiện, không muốn thêm broker | Không bảo đảm thứ tự; delivery count xấp xỉ; mặc định 5 lần giao rồi archive; DLQ (KIP-1191) chỉ có từ 4.4 và phải tự bật; client ngoài Java còn ở dạng preview (librdkafka 2.15) | Như Kafka |
 | Sidekiq (OSS, trên Redis) | `BRPOP` lấy job khỏi list | Ruby, đơn giản, latency thấp | Basic fetch: worker crash giữa chừng = **mất job**; reliable fetch chỉ có ở bản Pro | Thấp nếu đã có Redis |
@@ -178,26 +182,35 @@ Một lưu ý về độ chắc chắn: share group mới production-ready từ 
 
 ## 10.5 Best practices
 
-- **Tách queue theo lớp SLA trước khi nghĩ tới priority.** Vì sao: queue riêng cho capacity riêng, scale riêng, không starvation; priority trong một queue phụ thuộc prefetch và hành vi khác nhau giữa classic và quorum (4.3: strict 32 mức). Khi không áp dụng: lớp ưu tiên cao rất thưa, không đáng giữ worker riêng.
+- **Tách queue theo lớp SLA trước khi nghĩ tới priority.** Vì sao: queue riêng cho capacity riêng, scale riêng, không starvation; priority trong một queue phụ thuộc prefetch và hành vi khác nhau giữa classic và quorum (từ 4.3: strict 32 mức). Khi không áp dụng: lớp ưu tiên cao rất thưa, không đáng giữ worker riêng.
 - **Prefetch 1 cho job có thời gian biến động lớn.** Vì sao: job giữ trong buffer là job không thể chạy ở worker rảnh (chương 5). Khi không áp dụng: job ngắn và đều, khi thời gian xử lý gần bằng round-trip mạng thì prefetch 1 làm throughput giảm mạnh (chương 5).
-- **Consumer timeout theo queue khớp thời gian job tối đa.** Vì sao: worker treo trả job về queue sớm. Khi không áp dụng: classic queue trên 4.3 (timeout không được thực thi, cần heartbeat hoặc giám sát phía ứng dụng); job không có cận trên về thời gian (chuyển sang workflow engine, xem 10.2.3).
-- **Lịch hẹn tuỳ ý: lưu ở DB, publish khi tới hạn.** Vì sao: queue không truy vấn được theo thời điểm, và message chỉ hết hạn khi tới đầu queue, nên message TTL dài đứng trước giữ chân message TTL ngắn phía sau. Khi không áp dụng: vài mức trễ cố định → TTL + DLX.
+- **Consumer timeout theo queue khớp thời gian job tối đa.** Vì sao: worker treo trả job về queue sớm. Khi không áp dụng: classic queue từ 4.3 (timeout không được thực thi, cần heartbeat hoặc giám sát phía ứng dụng); job không có cận trên về thời gian (chuyển sang workflow engine, xem 10.2.3).
+- **Lịch hẹn sửa được, huỷ được: lưu ở DB, publish khi tới hạn.** Vì sao: queue không truy vấn hay sửa được từng message đang chờ. Khi không áp dụng: gửi rồi không đổi → `setDeliveryTime` (4.4+); vài mức trễ cố định trên bản cũ → TTL + DLX.
 - **Scale worker theo `QueueLength` qua AMQP.** Vì sao: không phụ thuộc management HTTP API, phản ánh trực tiếp lượng việc chờ. Khi không áp dụng: job có thời gian xử lý quá khác nhau → cân nhắc mode thời gian tiêu thụ ước tính (cần HTTP API).
 
 ## 10.6 Lỗi thường gặp trong production
 
 - **Triệu chứng**: job "xem ngay" chờ hàng phút trong giờ chạy batch. **Nguyên nhân**: chung queue không priority, hoặc priority nhưng prefetch cao nên job batch đã nằm sẵn trong buffer worker. **Phát hiện**: thời gian chờ của job interactive tương quan với độ sâu batch. **Khắc phục**: tách queue; hoặc priority + prefetch 1.
-- **Triệu chứng**: ở quorum queue 4.3, job priority thấp không bao giờ được xử lý trong giờ cao điểm. **Nguyên nhân**: strict priority, luồng priority cao không ngớt. **Phát hiện**: tuổi message priority thấp tăng liên tục. **Khắc phục**: queue riêng cho lớp thấp với worker riêng.
+- **Triệu chứng**: ở quorum queue từ 4.3, job priority thấp không bao giờ được xử lý trong giờ cao điểm. **Nguyên nhân**: strict priority, luồng priority cao không ngớt. **Phát hiện**: tuổi message priority thấp tăng liên tục. **Khắc phục**: queue riêng cho lớp thấp với worker riêng.
 - **Triệu chứng**: job dài bị chạy hai lần song song. **Nguyên nhân**: vượt consumer timeout; broker trả job về queue trong khi worker cũ vẫn chạy. **Phát hiện**: log cancel/đóng channel; `redelivered=true`. **Khắc phục**: tăng timeout cho queue đó; idempotency; tách job.
 - **Triệu chứng**: Kubernetes scale worker lên tối đa nhưng backlog không giảm. **Nguyên nhân**: nút cổ chai ở phía sau (DB, API bên thứ ba), không ở số worker. **Phát hiện**: latency của phụ thuộc phía sau tăng theo số worker. **Khắc phục**: giới hạn `maxReplicaCount` theo năng lực phía sau; circuit breaker.
 - **Triệu chứng**: sau khi một pod Sidekiq OSS bị kill, một số job không bao giờ chạy. **Nguyên nhân**: basic fetch lấy job khỏi Redis khi fetch; process chết = job mất. **Phát hiện**: đối soát job tạo và job hoàn thành. **Khắc phục**: reliable fetch (Pro) hoặc chuyển sang broker có ack.
+
+### Case production: đọc ở đâu
+
+Hai sự cố task queue có bài gốc đọc được nằm ở chương khác:
+
+- [CircleCI](./05-consumer-flow.md#case-circleci): job xử lý lâu hơn ack timeout, consumer rụng về 0.
+- [Prequel](./15-decision-matrix.md#case-prequel): job nhanh nằm chờ sau job nhiều giờ, cuối cùng bỏ RabbitMQ.
+
+DoorDash cũng có bài về việc chuyển task từ Celery/RabbitMQ sang Kafka năm 2020. Trang gốc chặn công cụ đọc tự động nên mình chưa đọc trọn, và không kể lại ở đây.
 
 ## 10.7 Câu hỏi Senior/Architect
 
 1. Giải thích head-of-line blocking trong Kafka consumer group từ cơ chế offset. Share group giải nó thế nào và trả giá gì? *Ý chính*: offset tuần tự; share group khoá từng record; mất thứ tự, delivery count xấp xỉ.
 2. Khi nào bạn chọn Kafka share group thay vì thêm RabbitMQ cho job nền? *Ý chính*: Kafka đã có, job là sự kiện Kafka, nhu cầu retry/DLQ đơn giản, client Java.
 3. Priority trong một queue hay nhiều queue theo lớp? Lập luận theo capacity và starvation. *Ý chính*: queue riêng bảo đảm capacity; priority strict có starvation; priority cần prefetch thấp.
-4. Thiết kế "gửi nhắc nhở sau đúng N giờ" cho 10 triệu lịch hẹn với N tuỳ ý. *Ý chính*: DB + scheduler; không dùng TTL per-message; không dùng plugin đã archive.
+4. Thiết kế "gửi nhắc nhở sau đúng N giờ" cho 10 triệu lịch hẹn với N tuỳ ý. *Ý chính*: DB + scheduler vì cần sửa/huỷ và số lượng lớn; hẹn giờ của quorum queue (4.4) khi lịch không đổi; không dùng TTL per-message hay plugin đã archive.
 5. Vì sao Sidekiq OSS có thể mất job còn RabbitMQ với manual ack thì không? *Ý chính*: lấy job ra trước khi xử lý so với giữ unacked tới khi ack.
 6. Một job 45 phút. Bạn thay đổi gì trong thiết kế? *Ý chính*: consumer timeout; checkpoint; cân nhắc workflow engine; idempotency.
 
@@ -207,7 +220,6 @@ Một lưu ý về độ chắc chắn: share group mới production-ready từ 
 - RabbitMQ docs — Consumers (consumer timeout): https://www.rabbitmq.com/docs/consumers
 - RabbitMQ blog — RabbitMQ 4.3 release (2026-04-23): https://www.rabbitmq.com/blog/2026/04/23/rabbitmq-4.3-release
 - rabbitmq-delayed-message-exchange (archived): https://github.com/rabbitmq/rabbitmq-delayed-message-exchange
-- Broadcom TechDocs — Tanzu RabbitMQ 4.2 Delayed queues: https://techdocs.broadcom.com/us/en/vmware-tanzu/data-solutions/tanzu-rabbitmq-oci/4-2/tanzu-rabbitmq-oci-image/site-delayed-queues.html
 - KEDA — RabbitMQ Queue scaler: https://keda.sh/docs/latest/scalers/rabbitmq-queue/
 - Confluent blog — Apache Kafka 4.2 release: https://www.confluent.io/blog/apache-kafka-4-2-release/
 - Apache Kafka 4.3.0 release announcement (2026-05-22): https://kafka.apache.org/blog/2026/05/22/apache-kafka-4.3.0-release-announcement/
@@ -221,3 +233,9 @@ Một lưu ý về độ chắc chắn: share group mới production-ready từ 
 - BullMQ — Stalled jobs: https://docs.bullmq.io/guide/jobs/stalled
 - AWS — Amazon SQS message quotas: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html
 - AWS — SQS increases maximum payload to 1 MiB (2025): https://www.amazonaws.cn/en/new/2025/amazon-sqs-increases-maximum-message-payload-size-to-1mib/
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ docs — Quorum Queues (4.4): https://www.rabbitmq.com/docs/quorum-queues
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md
+- Spring AMQP — What's New 4.2: https://docs.spring.io/spring-amqp/reference/whats-new.html

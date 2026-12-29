@@ -22,3 +22,13 @@ Các nguồn nói khác nhau về memory watermark mặc định (40% hoặc 60%
 ## Câu hỏi forum (Stack Overflow, số vote)
 
 577 RabbitMQ hay Kafka (42151544) · 275 vì sao cần broker thay DB (13005410) · 251 connection và channel (18418936) · 249 nhiều consumer cùng message (10620976)
+
+## Đã kiểm chứng khi viết (2026-12-29)
+
+- **nack hay reject trong Spring AMQP** (đọc mã nguồn theo tag): nack ở 3.2.0, 3.2.8, 4.0.0–4.0.5, 4.1.0–4.1.1; reject từ 4.0.6, 4.1.2, 4.2.0. RabbitMQ 4.3+ không tính nack vào delivery limit, nên bản cũ lặp vô hạn (lab 3: 1.498 lần trong 5 giây với 4.1.1; 6 lần với 4.2.1).
+- **`check_local_alarms` là lệnh rỗng trên 4.4.2**, trả mã 0 cả khi có memory alarm. Dùng `check_alarms`.
+- Metric `rabbitmq_alarms_*_watermark` có thật trên 4.4.2 dù không nằm trong `metrics.md`.
+- Consumer timeout: 15 phút ở 3.8.15, 30 phút từ 3.8.17; từ 4.3 chỉ quorum queue, huỷ consumer thay vì đóng channel.
+- `delivery-limit` đổi bằng policy và `x-modulus-hash` vào lõi: release note 4.3.0 và 4.4.0 cùng ghi (PR 16035, 15849). Đã thử policy trên 4.4.2, có tác dụng.
+- Memory watermark mặc định là 0.6 (tài liệu 4.4); 0.4 là số cũ.
+- Prequel: phản biện trên HN 35526846 về prefetch và ack sớm; lab 4 dựng lại được triệu chứng bằng ack sớm. Vẫn là suy luận.

@@ -2,7 +2,7 @@
 title: Use case — IoT, thiết bị và đa giao thức (MQTT, STOMP, AMQP 1.0)
 chapter: 13
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 13. Use case — IoT, thiết bị và đa giao thức (MQTT, STOMP, AMQP 1.0)
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - RabbitMQ hỗ trợ và *không* hỗ trợ những phần nào của MQTT?
 > - Chi phí bộ nhớ mỗi kết nối là bao nhiêu, và nó quyết định quy mô ra sao?
 > - Khi nào cần broker MQTT chuyên dụng, khi nào cần Kafka phía sau?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2 ngày 2026-12-29. Ở 4.4, plugin MQTT vẫn **chưa** hỗ trợ QoS 2 và shared subscription. Số liệu kết nối trong bài đo trên bản 3.12.
 
 ## 13.1 Khái niệm & bài toán gốc
 
@@ -62,8 +65,8 @@ MQTT 5.0 được hỗ trợ từ RabbitMQ **3.13**. Các tính năng có: messa
 Những gì **không có**, và đây là các điểm quyết định khi so với broker chuyên dụng:
 
 - **QoS 2 không được hỗ trợ.** Client MQTT 3.x yêu cầu QoS 2 sẽ bị hạ xuống QoS 1. Client MQTT 5 publish QoS 2 bị ngắt kết nối với reason code 155. Blog MQTT 5 của RabbitMQ nói broker quảng bá Maximum QoS = 1; hành vi với *subscribe* QoS 2 hãy kiểm tra trên phiên bản của bạn.
-- **Shared subscription không được hỗ trợ** (docs 4.3 vẫn ghi như vậy). Muốn nhiều backend chia tải một luồng MQTT, hãy để consumer AMQP đọc chung một queue bind vào `amq.topic`. Cách này hoạt động tốt vì đó là competing consumers thông thường.
-- **Retained message là node-local.** Store dùng ETS (RAM) hoặc DETS (đĩa, giới hạn 2 GB mỗi vhost), **không nhân bản** và không truy vấn chéo node. Thiết bị kết nối lại vào node khác sẽ không thấy retained message đã lưu ở node cũ. Trong cluster có load balancer phía trước, đây là giới hạn nghiêm trọng nếu ứng dụng phụ thuộc vào retained message.
+- **Shared subscription không được hỗ trợ** (docs 4.4 vẫn ghi như vậy). Muốn nhiều backend chia tải một luồng MQTT, hãy để consumer AMQP đọc chung một queue bind vào `amq.topic`. Cách này hoạt động tốt vì đó là competing consumers thông thường.
+- **Retained message là node-local.** Store dùng ETS (RAM) hoặc DETS (đĩa, giới hạn 2 GB mỗi vhost; từ 4.4 còn có giới hạn mặc định 100.000 message và 1 GiB mỗi vhost), **không nhân bản** và không truy vấn chéo node. Thiết bị kết nối lại vào node khác sẽ không thấy retained message đã lưu ở node cũ. Trong cluster có load balancer phía trước, đây là giới hạn nghiêm trọng nếu ứng dụng phụ thuộc vào retained message.
 - Enhanced authentication (xác thực lại qua gói AUTH) của MQTT 5 không nằm trong danh sách hỗ trợ.
 
 "Shared subscription" ở đây là tính năng MQTT 5 cho nhiều client cùng subscribe `$share/<group>/<topic>`, mỗi message chỉ tới một client trong nhóm, tức competing consumers phía MQTT.
@@ -71,7 +74,7 @@ Những gì **không có**, và đây là các điểm quyết định khi so v�
 ### 13.2.4 STOMP, WebSocket, AMQP 1.0
 
 - **STOMP** (1.0–1.2, cổng 61613): giao thức văn bản đơn giản, destination ánh xạ vào exchange/queue (`/exchange/...`, `/queue/...`, `/amq/queue/...`, `/topic/...`, `/temp-queue/...`).
-- **Web MQTT** (cổng 15675, đường dẫn `/ws`) và **Web STOMP**: MQTT/STOMP qua WebSocket cho trình duyệt. Tính tới 4.3, docs vẫn liệt kê các plugin này và không có thông báo deprecated.
+- **Web MQTT** (cổng 15675, đường dẫn `/ws`) và **Web STOMP**: MQTT/STOMP qua WebSocket cho trình duyệt. Tính tới 4.4, docs vẫn liệt kê các plugin này và không có thông báo deprecated.
 - **AMQP 1.0** native từ 4.0: tích hợp với hệ thống và client nói AMQP 1.0. Benchmark chính thức (bản beta 4.0, một node trên Intel NUC, client cùng máy, nên chỉ để so sánh tương đối) cho classic queue 99.413 message/giây so với 21.790 ở 3.13. Với 40.000 kết nối, bộ nhớ là 5,33 GB so với 12,07 GB.
 
 Tất cả đi vào cùng một mô hình exchange/queue. Một message có thể vào bằng MQTT và ra bằng AMQP 0-9-1, STOMP hoặc AMQP 1.0.
@@ -154,6 +157,9 @@ Lý do thiết kế:
 - **Triệu chứng**: bộ nhớ broker tăng mạnh khi đội thiết bị kết nối lại hàng loạt sau sự cố mạng. **Nguyên nhân**: kết nối và subscription được tạo đồng loạt (thundering herd); thu thập số liệu theo kết nối. **Phát hiện**: tốc độ mở kết nối; bộ nhớ theo thời gian. **Khắc phục**: thiết bị reconnect với jitter/backoff; tắt metrics collector; tăng giới hạn process Erlang theo docs.
 - **Triệu chứng**: sau khi đổi `mqtt.durable_queue_type` trên cluster đang chạy, thiết bị cũ kết nối lại bị lỗi khi khôi phục session. **Nguyên nhân**: loại của queue đã tồn tại không đổi được; queue subscription cũ là classic, cấu hình mới yêu cầu quorum. **Phát hiện**: lỗi không khớp loại queue trong log; liệt kê queue có tiền tố `mqtt-subscription-` thấy cả classic lẫn quorum. **Khắc phục**: chuyển đổi bằng blue-green (chương 8).
 
+!!! note "Chưa có case công khai"
+    Mình chưa tìm được postmortem công khai đủ chi tiết về MQTT trên RabbitMQ. Số liệu trong bài là benchmark của nhà phát triển, không phải tải production.
+
 ## 13.7 Câu hỏi Senior/Architect
 
 1. Vì sao ánh xạ MQTT topic → topic exchange là lợi thế kiến trúc, không chỉ là tiện ích? *Ý chính*: không cầu nối, không bản sao thứ hai, backend dùng routing AMQP đầy đủ.
@@ -178,3 +184,8 @@ Lý do thiết kế:
 - EMQX — Mosquitto pros and cons (nguồn từ đối thủ cạnh tranh): https://www.emqx.com/en/blog/mosquitto-mqtt-broker-pros-cons-tutorial-and-modern-alternatives
 - NATS server — MQTT README: https://github.com/nats-io/nats-server/blob/main/server/README-MQTT.md
 - Confluent Platform — Deprecations (MQTT Proxy): https://docs.confluent.io/platform/current/deprecations.html
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ docs — MQTT Plugin (4.4): https://www.rabbitmq.com/docs/mqtt
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md

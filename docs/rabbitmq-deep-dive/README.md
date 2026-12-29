@@ -1,6 +1,6 @@
 # RabbitMQ chuyên sâu: cơ chế và use case
 
-Bộ tài liệu đi từ mô hình dữ liệu (queue vs log) và mô hình định tuyến AMQP, qua các cơ chế độ tin cậy và vận hành của RabbitMQ 4.x, tới phân tích từng cụm use case mà RabbitMQ xử lý tốt hơn (và kém hơn) Kafka, Pulsar, NATS JetStream, Redis Streams, SQS/SNS. Viết cho backend engineer 2–5 năm kinh nghiệm đã từng publish/consume message. Ví dụ dùng Java 21 + Spring Boot 4.1 / Spring AMQP 4.1. 15 chương và 4 phụ lục, đọc hết khoảng 3–4 giờ.
+Bộ tài liệu đi từ mô hình dữ liệu (queue vs log) và mô hình định tuyến AMQP, qua các cơ chế độ tin cậy và vận hành của RabbitMQ 4.x, tới phân tích từng cụm use case mà RabbitMQ xử lý tốt hơn (và kém hơn) Kafka, Pulsar, NATS JetStream, Redis Streams, SQS/SNS. Viết cho backend engineer 2–5 năm kinh nghiệm đã từng publish/consume message. Ví dụ dùng Java 21 + Spring Boot 4.2 / Spring AMQP 4.2. 16 chương và 4 phụ lục, đọc hết khoảng 3–4 giờ.
 
 ## Mục lục
 
@@ -25,6 +25,8 @@ Bộ tài liệu đi từ mô hình dữ liệu (queue vs log) và mô hình đ�
 | 13 | [Use case — IoT, thiết bị và đa giao thức (MQTT, STOMP, AMQP 1.0)](./13-usecase-iot-multiprotocol.md) | Lợi thế riêng của RabbitMQ trong IoT là một broker vừa nhận MQTT từ thiết bị vừa phục vụ AMQP cho backend | final |
 | 14 | [Use case — thứ tự theo key, replay và RabbitMQ Streams — khi nào khỏi cần Kafka](./14-usecase-ordering-streams.md) | Ở quy mô vừa, RabbitMQ Streams và super stream đủ cho replay và fan-out lớn mà không cần dựng thêm Kafka | final |
 | 15 | [Khi nào KHÔNG dùng RabbitMQ — anti-use-case, ma trận quyết định, kiến trúc lai](./15-decision-matrix.md) | "RabbitMQ hay Kafka" thường là câu hỏi sai | final |
+| | **Phần IV — Thực hành** | | |
+| 16 | [Lab — tự gây lỗi với RabbitMQ](./16-lab.md) | Bảy thí nghiệm chạy được trên máy bạn | final |
 
 ## Đường đọc
 
@@ -32,6 +34,16 @@ Bộ tài liệu đi từ mô hình dữ liệu (queue vs log) và mô hình đ�
 - **Đang chọn công nghệ**: 1 → 15 → chương use case tương ứng (10–14)
 - **Đang gặp sự cố production**: bảng triệu chứng ở [0.3.3](./00-overview.md#033-đang-gặp-sự-cố-production) → mục N.6 của chương tương ứng
 - **Ôn phỏng vấn Senior/Architect**: 1 → 3 → 4 → 5 → mục N.4 và N.7 của các chương còn lại
+
+## Case production
+
+| Case | Ở đâu |
+|---|---|
+| CircleCI (2021): nâng cấp xong, consumer rụng dần về 0 | [Chương 5](./05-consumer-flow.md#case-circleci) |
+| Prequel (2023): job ngắn kẹt sau job nhiều giờ, bỏ RabbitMQ sang PostgreSQL | [Chương 15](./15-decision-matrix.md#case-prequel) |
+| Benchmark quorum queue trên HDD và SSD (2020, nhà phát triển đo) | [Chương 3](./03-queue-types.md#case-disk) |
+
+Postmortem công khai về RabbitMQ khá hiếm. Chương nào chưa có case thì ghi rõ, không lấp bằng chuyện vô danh.
 
 ## Phụ lục
 
@@ -41,5 +53,7 @@ Bộ tài liệu đi từ mô hình dữ liệu (queue vs log) và mô hình đ�
 - [D. Ghi chú bảo trì](./appendix-d-maintenance.md)
 
 ---
-**Phiên bản**: 1.0 · **Cập nhật**: 2026-10-09
-**Áp dụng cho**: RabbitMQ 4.3.x (GA mới nhất 4.3.6 tại 2026-10; phần lớn nội dung đúng cho 4.0–4.3, khác biệt theo phiên bản được ghi rõ), Spring Boot 4.1 / Spring AMQP 4.1, Java 21; so sánh với Kafka 4.3.0
+
+**Phiên bản**: 1.1 · **Cập nhật**: 2026-12-29
+
+**Áp dụng cho**: RabbitMQ 4.4.x (GA mới nhất 4.4.2 tại 2026-12; phần lớn nội dung đúng cho 4.0–4.4, khác biệt theo phiên bản được ghi rõ), Spring Boot 4.2 / Spring AMQP 4.2, Java 21; so sánh với Kafka 4.4.0

@@ -2,7 +2,7 @@
 title: Tiêu thụ — prefetch, concurrency, thứ tự, consumer timeout
 chapter: 5
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 5. Tiêu thụ — prefetch, concurrency, thứ tự, consumer timeout
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - Prefetch ảnh hưởng tới throughput, độ công bằng và bộ nhớ thế nào, và ước lượng nó ra sao?
 > - RabbitMQ bảo đảm thứ tự đến đâu, và cái gì phá vỡ nó?
 > - Consumer timeout bảo vệ ai khỏi cái gì, và nó tương tác với job dài thế nào?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2 ngày 2026-12-29. Hành vi khi quá consumer timeout đã đổi ba lần (3.8.15, 3.8.17, 4.3); xem bảng ở [5.2.5](#525).
 
 ## 5.1 Khái niệm & bài toán gốc
 
@@ -68,11 +71,25 @@ RabbitMQ giữ FIFO **trong một queue** (chương 1: một queue là một pro
 
 Cần thứ tự xử lý chặt cho *toàn bộ* queue thì phải có đúng một consumer xử lý tuần tự. [Single active consumer](./appendix-a-glossary.md#single-active-consumer) (SAC, `x-single-active-consumer: true`, hỗ trợ trên classic và quorum queue) làm điều này mà vẫn có dự phòng: nhiều consumer đăng ký, broker chỉ giao cho một, consumer đó rời đi thì consumer kế tiếp được kích hoạt. Cái giá: throughput của queue bằng throughput của một consumer. SAC khác exclusive consumer (`exclusive=true` khi `basic.consume`): exclusive không có failover, và quorum queue không hỗ trợ exclusive consumer. Cần thứ tự **theo key** mà vẫn song song thì phải chia thành nhiều queue, mỗi queue một active consumer ([chương 14](./14-usecase-ordering-streams.md)).
 
-### 5.2.5 Consumer timeout
+### 5.2.5 Consumer timeout {#525}
 
-Consumer nhận message rồi treo, ví dụ deadlock hoặc gọi API không có timeout, thì message nằm ở trạng thái unacked mãi: job không bao giờ được làm lại, và nó chiếm chỗ prefetch. (Ở các phiên bản trước, message unacked lâu trên quorum queue còn cản việc dọn log Raft; docs 4.3 cho biết cơ chế compaction mới đã xử lý chuyện này.) [Consumer timeout](./appendix-a-glossary.md#consumer-timeout) đặt trần cho thời gian từ lúc giao tới lúc ack. Mặc định là **30 phút**, cấu hình bằng `consumer_timeout` (mili giây, toàn node), policy `consumer-timeout` hoặc argument `x-consumer-timeout` (theo queue). Broker kiểm tra khoảng mỗi phút một lần, nên thời điểm cắt thực tế có thể trễ hơn giá trị cấu hình; giá trị dưới một phút không được hỗ trợ.
+Consumer nhận message rồi treo, ví dụ deadlock hoặc gọi API không có timeout, thì message nằm ở trạng thái unacked mãi: job không bao giờ được làm lại, và nó chiếm chỗ prefetch. (Ở các phiên bản trước, message unacked lâu trên quorum queue còn cản việc dọn log Raft; từ 4.3 cơ chế compaction mới đã xử lý chuyện này.) [Consumer timeout](./appendix-a-glossary.md#consumer-timeout) đặt trần cho thời gian từ lúc giao tới lúc ack. Mặc định là **30 phút**, cấu hình bằng `consumer_timeout` (mili giây, toàn node), policy `consumer-timeout`, argument `x-consumer-timeout` khi khai báo queue, hoặc cùng argument đó khi `basic.consume` (riêng một consumer). Ở các bản cũ, broker chỉ kiểm tra theo chu kỳ nên cắt trễ hơn giá trị cấu hình. Trên 4.4.2, mình đặt 5 giây và consumer bị huỷ đúng giây thứ 5.
 
-Từ **RabbitMQ 4.3**, timeout chỉ được thực thi trên quorum queue. Về hành vi khi hết hạn trên AMQP 0-9-1, hai nguồn chính thức đang nói khác nhau. Trang docs "Consumers" nói channel bị đóng với `PRECONDITION_FAILED`. Blog phát hành 4.3 nói broker gửi `basic.cancel` để huỷ *riêng* consumer đó và giữ channel. Trang quorum queue (4.3) ghi "consumer bị cancel hoặc channel bị đóng". Thiết kế an toàn là xử lý được *cả hai* (bắt cancel notification và tự mở lại channel), và kiểm tra trên đúng phiên bản bạn chạy. Theo trang "Consumers", khi channel bị đóng thì mọi message unacked trên channel đó đều được trả về queue.
+Hành vi đổi theo phiên bản, nên bài viết trên mạng hay nói khác nhau:
+
+| Phiên bản | Mặc định | Áp cho | Khi hết hạn (AMQP 0-9-1) |
+|---|---|---|---|
+| Trước 3.8.15 | Không có | – | – |
+| 3.8.15 | 15 phút | Mọi loại queue, dù changelog lúc đó chỉ nhắc quorum queue | Đóng channel |
+| 3.8.17 tới 4.2 | 30 phút | Như trên | Đóng channel, `PRECONDITION_FAILED` |
+| 4.3 trở đi | 30 phút | **Chỉ quorum queue** | Huỷ riêng consumer nếu client nhận được cancel notification; nếu không thì đóng channel |
+
+Java client bật cancel notification sẵn, nên từ 4.3 bạn sẽ thấy consumer bị huỷ còn channel vẫn mở. Với AMQP 1.0, message được trả về ở trạng thái `released` và link giữ nguyên.
+
+Hai điều dễ bỏ sót:
+
+- Hết timeout **không** tính vào delivery limit. Job luôn chạy quá giờ sẽ được giao lại mãi, không bao giờ vào DLQ.
+- Classic queue từ 4.3 không còn timeout. Consumer treo sẽ giữ message tới khi mất kết nối.
 
 Broker cũng chủ động gửi `basic.cancel` khi queue bị xoá hoặc node chứa queue chết. Client chính thức bật capability nhận thông báo này mặc định. Consumer phải xử lý nó (đăng ký lại sau khi queue sẵn sàng); nếu không, consumer "sống" nhưng không nhận gì.
 
@@ -132,17 +149,58 @@ Lý do thiết kế:
 
 - **Đặt prefetch tường minh theo thời gian xử lý, không dựa vào mặc định.** Vì sao: mặc định 250 của Spring hợp với message nhanh và gây lệch phân phối với job dài. Khi không áp dụng: không có ngoại lệ về việc *đặt* (kể cả consume stream qua AMQP 0-9-1 cũng bắt buộc có prefetch), chỉ khác giá trị.
 - **Concurrency theo tính chất công việc: CPU-bound ≈ số core, IO-bound có thể lớn hơn.** Vì sao: thread CPU-bound vượt số core chỉ thêm context switch; thread IO-bound phần lớn thời gian chờ. Khi không áp dụng: cần thứ tự → concurrency 1 trên queue đó.
-- **Đặt consumer timeout theo queue, gần với thời gian xử lý tối đa thực tế.** Vì sao: mặc định 30 phút giữ job của consumer treo quá lâu; giá trị quá thấp cắt nhầm job hợp lệ. Khi không áp dụng: classic queue trên RabbitMQ 4.3, vì timeout không được thực thi ở đó; phải dùng timeout trong code consumer (timeout cho lời gọi ra ngoài, watchdog) hoặc chuyển sang quorum queue. Job thật sự dài hơn 30 phút: xem xét tách job hoặc workflow engine ([chương 10](./10-usecase-task-queue.md)).
-- **Xử lý consumer cancel notification.** Vì sao: broker cancel consumer khi queue bị xoá, node chết hoặc (4.3) khi timeout; consumer không đăng ký lại sẽ ngồi im. Khi không áp dụng: dùng framework đã xử lý sẵn (Spring container tự khởi động lại consumer).
-- **Đừng dùng `nack` + requeue để "nhường" message khi consumer bận.** Vì sao: message quay về queue có thể giao lại ngay cho chính consumer đó; ở 4.0–4.2 mỗi lần requeue trên quorum queue còn tính vào delivery limit (ở 4.3 `basic.nack` không còn bị tính). Hãy dùng prefetch để giới hạn tải. Khi không áp dụng: consumer đang tắt có kiểm soát (shutdown); trả các message đã prefetch về queue để consumer khác nhận là đúng.
+- **Đặt consumer timeout theo queue, gần với thời gian xử lý tối đa thực tế.** Vì sao: mặc định 30 phút giữ job của consumer treo quá lâu; giá trị quá thấp cắt nhầm job hợp lệ. Khi không áp dụng: classic queue từ RabbitMQ 4.3, vì timeout không được thực thi ở đó; phải dùng timeout trong code consumer (timeout cho lời gọi ra ngoài, watchdog) hoặc chuyển sang quorum queue. Job thật sự dài hơn 30 phút: xem xét tách job hoặc workflow engine ([chương 10](./10-usecase-task-queue.md)).
+- **Xử lý consumer cancel notification.** Vì sao: broker cancel consumer khi queue bị xoá, node chết hoặc (từ 4.3) khi timeout; consumer không đăng ký lại sẽ ngồi im. Khi không áp dụng: dùng framework đã xử lý sẵn (Spring container tự khởi động lại consumer).
+- **Đừng dùng `nack` + requeue để "nhường" message khi consumer bận.** Vì sao: message quay về queue có thể giao lại ngay cho chính consumer đó; ở 4.0–4.2 mỗi lần requeue trên quorum queue còn tính vào delivery limit (từ 4.3 `basic.nack` không còn bị tính). Hãy dùng prefetch để giới hạn tải. Khi không áp dụng: consumer đang tắt có kiểm soát (shutdown); trả các message đã prefetch về queue để consumer khác nhận là đúng.
 
 ## 5.6 Lỗi thường gặp trong production
 
 - **Triệu chứng**: một pod CPU 100%, các pod khác gần như nhàn rỗi; queue có message ready ≈ 0 nhưng message unacked cao. **Nguyên nhân**: prefetch cao với job dài; consumer kết nối trước ôm phần lớn message. **Phát hiện**: unacked tập trung ở một consumer (tab Consumers trong management UI); `rabbitmq_queue_messages_unacked` cao so với số consumer. **Khắc phục**: giảm prefetch theo công thức mục 5.2.2.
-- **Triệu chứng**: throughput thấp dù consumer CPU thấp, RTT tới broker vài ms. **Nguyên nhân**: prefetch 1 với message xử lý dưới 1 ms; consumer chờ mạng phần lớn thời gian. **Phát hiện**: consumer utilisation (tỷ lệ thời gian queue giao được ngay cho consumer) thấp trên management UI. **Khắc phục**: tăng prefetch lên ⌈RTT/t⌉ + 1 hoặc cao hơn.
+- **Triệu chứng**: throughput thấp dù consumer CPU thấp, RTT tới broker vài ms. **Nguyên nhân**: prefetch 1 với message xử lý dưới 1 ms; consumer chờ mạng phần lớn thời gian. **Phát hiện**: consumer capacity (tên cũ: consumer utilisation; tỷ lệ thời gian queue giao được ngay cho consumer) thấp trên management UI. **Khắc phục**: tăng prefetch lên ⌈RTT/t⌉ + 1 hoặc cao hơn.
 - **Triệu chứng**: job dài bị xử lý hai lần; log có lỗi channel `PRECONDITION_FAILED` hoặc consumer bị cancel. **Nguyên nhân**: job vượt consumer timeout; broker trả message về queue và consumer khác nhận. **Phát hiện**: log broker về timeout; `redelivered=true`. **Khắc phục**: tăng timeout cho queue đó bằng policy; tách job; bảo đảm idempotency ([chương 4](./04-delivery-guarantees.md)).
 - **Triệu chứng**: sau khi một node khởi động lại, một số consumer vẫn "connected" nhưng không nhận message nào. **Nguyên nhân**: broker đã gửi `basic.cancel` (queue ở node đó tạm không khả dụng) và client không đăng ký lại. **Phát hiện**: số consumer của queue = 0 trong khi ứng dụng báo đang chạy. **Khắc phục**: xử lý cancel notification; health check dựa trên số consumer.
 - **Triệu chứng**: sự kiện cập nhật của cùng một thực thể được áp sai thứ tự (trạng thái cũ ghi đè trạng thái mới). **Nguyên nhân**: nhiều consumer hoặc concurrency > 1 trên một queue chứa sự kiện cần thứ tự. **Phát hiện**: đối soát; version thực thể đi lùi. **Khắc phục**: SAC, hoặc chia queue theo key ([chương 14](./14-usecase-ordering-streams.md)), hoặc version + bỏ cập nhật cũ hơn ở consumer.
+
+### Case production: CircleCI mất hết consumer sau một lần nâng cấp {#case-circleci}
+
+**Bối cảnh.** Ngày 20/05/2021, CircleCI nâng RabbitMQ từ 3.8.9 lên 3.8.16. Họ có đọc changelog: bản mới thêm ack timeout 15 phút, ghi là cho quorum queue. Họ không dùng quorum queue. Nhưng thực tế thay đổi áp cho **mọi** loại queue.
+
+**Triệu chứng.** Sự cố kéo dài từ 13:30 UTC ngày 21/05 tới 01:18 UTC hôm sau. Job Docker và máy ảo bị chậm hoặc đứng.
+
+| Giờ (UTC, 21/05) | Chuyện gì xảy ra |
+|---|---|
+| 02:31 | Có báo động: queue xoá VM không còn consumer. Khởi động lại pod, mọi thứ bình thường |
+| 03:10 | Consumer lại rụng dần. **Không ai thấy** |
+| 10:11 | Cảnh báo queue dồn, nhưng cấu hình sai: chỉ báo một lần và không gọi người trực |
+| 13:00 | Người trực bị gọi vì job khởi động chậm |
+| 13:23 | Tuyên bố sự cố. Nghi hết quota GCP, rồi nghi đào coin |
+| 16:25 | Phát hiện queue xoá VM có **0 consumer**, khởi động lại dịch vụ |
+| ~18:05 | Xả backlog quá nhanh, database hết burst I/O |
+
+**Cơ chế.** Một message xử lý quá 15 phút làm broker đóng channel. Consumer trên channel đó mất, còn process vẫn sống nên Kubernetes không khởi động lại. Mỗi lần như vậy bớt một consumer, tới khi còn 0. VM cũ không bị xoá, chiếm hết quota, nên không tạo được VM mới. Việc tự thử lại càng đốt quota nhanh hơn.
+
+```mermaid
+flowchart LR
+  A[xử lý quá 15 phút] --> B[broker đóng channel]
+  B --> C[mất một consumer,<br/>process vẫn sống]
+  C -->|lặp lại| D[0 consumer]
+  D --> E[VM cũ không bị xoá]
+  E --> F[hết quota cloud]
+  F --> G[job đứng]
+```
+
+**Cách xử lý.** Khởi động lại dịch vụ để có consumer, chặn bớt tải, nâng cỡ database hai lần. Nguyên nhân gốc chỉ tìm ra ngày 24/05, khi đọc code của thay đổi thay vì đọc changelog. Việc làm sau đó: giám sát RabbitMQ tốt hơn, tách cho lỗi tạo VM không kéo theo job Docker, gom lô lời gọi API cloud.
+
+**Áp vào hệ thống của bạn.**
+
+- Cảnh báo **số consumer của queue** và gọi người trực khi nó về 0. Rule mẫu ở [chương 9](./09-operations.md#93).
+- Health check của worker phải hỏi "consumer của tôi còn đăng ký không", đừng chỉ hỏi "process còn sống không".
+- So thời gian xử lý p99 với timeout đang có hiệu lực: `rabbitmqctl environment | grep consumer_timeout`.
+- Khi xả backlog sau sự cố, tăng tốc từ từ. Backlog 10 giờ đổ vào database cùng lúc là sự cố thứ hai.
+
+[Lab 1](./16-lab.md#lab-1) dựng lại đúng hình dạng này trên 4.4: worker chậm bị huỷ, worker nhanh ở lại.
+
+**Giới hạn.** Trên 4.3 trở đi hậu quả khác: classic queue không còn timeout, còn quorum queue huỷ consumer thay vì đóng channel. Kết quả với ứng dụng không tự đăng ký lại thì vẫn vậy: 0 consumer.
 
 ## 5.7 Câu hỏi Senior/Architect
 
@@ -164,3 +222,12 @@ Lý do thiết kế:
 - RabbitMQ blog — RabbitMQ 4.3 release (2026-04-23): https://www.rabbitmq.com/blog/2026/04/23/rabbitmq-4.3-release
 - Spring AMQP reference — Message Listener Container Configuration: https://docs.spring.io/spring-amqp/reference/amqp/containerAttributes.html
 - Spring Boot — Application properties: https://docs.spring.io/spring-boot/appendix/application-properties/index.html
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ docs — Quorum Queues (4.4): https://www.rabbitmq.com/docs/quorum-queues
+- RabbitMQ docs — Consumers (4.4): https://www.rabbitmq.com/docs/consumers
+- RabbitMQ — Release notes 4.3.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.3.0.md
+- RabbitMQ — Release notes 3.8.15 (timeout 15 phút): https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/3.8.15.md
+- RabbitMQ — Release notes 3.8.17 (nâng lên 30 phút): https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/3.8.17.md
+- CircleCI — Postmortem May 21, 2021: https://discuss.circleci.com/t/postmortem-may-21-2021-delay-in-starting-docker-jobs-machine-remote-docker-environments-blocked/40274

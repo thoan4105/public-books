@@ -22,7 +22,7 @@ Chín bộ tài liệu về hệ thống backend, viết bằng tiếng Việt c
 | Bộ tài liệu | Nội dung | Quy mô |
 |---|---|---|
 | [Kafka trong production](kafka/README.md) | Vì sao message không được xử lý: chẩn đoán theo producer, broker, consumer, downstream | 14 bài |
-| [RabbitMQ chuyên sâu](rabbitmq-deep-dive/README.md) | Định tuyến AMQP, độ tin cậy, vận hành RabbitMQ 4.x, so sánh theo use case với Kafka, NATS, SQS | 15 chương |
+| [RabbitMQ chuyên sâu](rabbitmq-deep-dive/README.md) | Định tuyến AMQP, độ tin cậy, vận hành RabbitMQ 4.4, so sánh theo use case với Kafka, NATS, SQS, PostgreSQL; case production | 15 chương + lab |
 | [Redis](redis/README.md) | Internals, persistence, cluster, caching pattern, distributed lock, case production | 17 bài + lab |
 
 ## Thiết kế và kiến trúc phần mềm

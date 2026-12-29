@@ -2,7 +2,7 @@
 title: Mô hình định tuyến AMQP 0-9-1 — exchange, binding, queue
 chapter: 2
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 2. Mô hình định tuyến AMQP 0-9-1 — exchange, binding, queue
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - Mỗi loại exchange khớp routing key ra sao, và chọn loại nào khi nào?
 > - Message không khớp binding nào thì đi đâu, và làm sao để biết?
 > - Ai nên khai báo topology — ứng dụng hay đội vận hành?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2 và Spring AMQP 4.2 ngày 2026-12-29. Mới ở 4.4: binding key của topic exchange chứa tối đa hai dấu `#`.
 
 ## 2.1 Khái niệm & bài toán gốc
 
@@ -37,7 +40,7 @@ Hai quy tắc suy ra từ cơ chế này:
 1. **Không chia sẻ một channel giữa nhiều thread.** Tài liệu RabbitMQ cảnh báo publish đồng thời trên một channel có thể làm hỏng việc đóng khung frame trên dây. Trên dây, một lần publish gồm nhiều frame liên tiếp (method, header, một hoặc nhiều body frame), và broker ghép chúng theo thứ tự trên channel. Frame của hai thread xen nhau thì thành dữ liệu vô nghĩa. Quy ước đúng là một channel cho mỗi thread.
 2. **Không mở/đóng channel cho từng message.** Mở channel là một round-trip mạng. Docs coi channel churn liên tục trên khoảng 100/giây là dấu hiệu quản lý connection kém. Spring AMQP che chuyện này bằng `CachingConnectionFactory` (cache channel); khi viết client thô, bạn tự giữ channel.
 
-Giới hạn mặc định: `channel_max` là 2047 channel mỗi connection; `frame_max` là 131072 byte. Một thay đổi cần biết khi nâng cấp: từ 4.1.0, kích thước frame khởi tạo tối thiểu là 8192 byte (trước đó 4096). Client đàm phán 4096 sẽ không kết nối được với lỗi "lower than minimum allowed value (8192)".
+Giới hạn mặc định: `channel_max` là 2047 channel mỗi connection (từ 4.4 tên mới là `max_channels`, tên cũ vẫn dùng được); `frame_max` là 131072 byte. Một thay đổi cần biết khi nâng cấp: từ 4.1.0, kích thước frame khởi tạo tối thiểu là 8192 byte (trước đó 4096). Client đàm phán 4096 sẽ không kết nối được với lỗi "lower than minimum allowed value (8192)".
 
 ### 2.2.2 Các loại exchange
 
@@ -59,7 +62,7 @@ flowchart LR
 | default (`""`) | Routing key = tên queue | Gửi thẳng vào một queue đã biết (reply queue, test). Producer bị trói vào tên queue, nên không dùng cho sự kiện có thể có thêm consumer |
 | direct | Routing key **bằng** binding key | Phân loại rời rạc: loại job, loại lệnh |
 | fanout | Bỏ qua routing key, chép tới mọi queue đã bind | Broadcast: invalidate cache, cấu hình |
-| topic | Routing key tách theo dấu `.`; `*` khớp **đúng một** từ, `#` khớp **không hoặc nhiều** từ | Sự kiện phân cấp (`domain.region.event`), lọc linh hoạt |
+| topic | Routing key tách theo dấu `.`; `*` khớp **đúng một** từ, `#` khớp **không hoặc nhiều** từ; từ 4.4 mỗi binding key có tối đa hai `#` | Sự kiện phân cấp (`domain.region.event`), lọc linh hoạt |
 | headers | Khớp theo header, `x-match` = `all` / `any` / `all-with-x` / `any-with-x` | Lọc theo nhiều thuộc tính không xếp được thành chuỗi |
 | `x-local-random` (từ 4.0) | Giao tới **một** queue ngẫu nhiên trên chính node publisher đang kết nối; bỏ qua binding key | Request-reply/RPC cần độ trễ thấp ([chương 12](./12-usecase-service-messaging.md)) |
 
@@ -205,3 +208,8 @@ rabbitTemplate.convertAndSend("shipment.events", "shipment.eu.delivered", event)
 - rabbitmq-server discussion #13616 (frame_max, 4.1 min frame size): https://github.com/rabbitmq/rabbitmq-server/discussions/13616
 - Spring AMQP 4.1.0 available (2026-06-09): https://spring.io/blog/2026/06/09/spring-amqp-4-1-0-available/
 - Spring AMQP 4.0.0 available (2025-11-19): https://spring.io/blog/2025/11/19/spring-amqp-4-0-0-available/
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md
+- Lab trong bộ này: [message không ai nhận vẫn được confirm](./16-lab.md#lab-6)

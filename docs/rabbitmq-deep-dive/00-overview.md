@@ -2,7 +2,7 @@
 title: Tổng quan
 chapter: 0
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 0. Tổng quan
@@ -15,7 +15,7 @@ Backend engineer có 2–5 năm kinh nghiệm, đã từng publish/consume messa
 
 Hai mục đích được phục vụ song song: **ra quyết định chọn công nghệ và thiết kế, vận hành RabbitMQ trên production**, và **ôn phỏng vấn Senior/Architect** (mục N.7 của mỗi chương).
 
-Phiên bản: **RabbitMQ 4.3.6** (GA mới nhất tính tới 2026-10), Spring Boot 4.1 / Spring AMQP 4.1, Java 21; Kafka mới nhất 4.3.0. Mọi chi tiết phiên bản đều "tính tới 2026-10"; xem [phụ lục D](./appendix-d-maintenance.md) để biết phần nào hết hạn sớm nhất.
+Phiên bản: **RabbitMQ 4.4.2** (GA mới nhất tính tới 2026-12), Spring Boot 4.2 / Spring AMQP 4.2, Java 21; Kafka 4.4.0. Mọi chi tiết phiên bản đều "tính tới 2026-12"; xem [phụ lục D](./appendix-d-maintenance.md) để biết phần nào hết hạn sớm nhất.
 
 ## 0.2 Bản đồ khái niệm
 
@@ -47,6 +47,7 @@ flowchart LR
   C2 & C8 --> C13
   C3 & C5 --> C14
   C10 & C11 & C12 & C13 & C14 --> C15
+  C5 & C6 --> C16["16. Lab: tự gây lỗi"]
 ```
 
 Bốn trục đánh đổi chạy xuyên suốt và làm khung cho các mục N.4:
@@ -76,9 +77,12 @@ Bốn trục đánh đổi chạy xuyên suốt và làm khung cho các mục N.
 | Cùng message xử lý lặp lại / vòng lặp requeue | [4.6](./04-delivery-guarantees.md), [6.6](./06-failure-handling-dlx.md) |
 | Một pod quá tải, pod khác rảnh | [5.6](./05-consumer-flow.md) |
 | Mọi publisher bị chặn cùng lúc | [7.6](./07-flow-control-resources.md) |
+| Consumer rụng dần về 0 dù pod vẫn sống | [5.6, case CircleCI](./05-consumer-flow.md#case-circleci) |
+| Job ngắn chờ hàng giờ dù queue không dồn | [15.6, case Prequel](./15-decision-matrix.md#case-prequel) |
+| Message "hẹn giờ" bị giao ngay | [6.6](./06-failure-handling-dlx.md) |
 | Node chết làm queue không dùng được | [3.6](./03-queue-types.md), [8.6](./08-clustering-ha.md) |
 | Pod RabbitMQ restart liên tục trên Kubernetes | [9.6](./09-operations.md) |
-| Nâng cấp lên 4.3 thất bại / plugin không chạy | [6.6](./06-failure-handling-dlx.md), [8.6](./08-clustering-ha.md) |
+| Nâng cấp lên 4.3/4.4 thất bại / plugin không chạy | [6.6](./06-failure-handling-dlx.md), [8.6](./08-clustering-ha.md) |
 
 ### 0.3.4 Ôn phỏng vấn Senior/Architect
 
@@ -91,7 +95,7 @@ Bộ tài liệu **không** đề cập:
 - Hướng dẫn cài đặt từng bước: xem docs chính thức (rabbitmq.com/docs) và Cluster Operator.
 - Source code Erlang/OTP, internals của Ra/Osiris ở mức code.
 - Tính năng thương mại của Tanzu RabbitMQ (Warm Standby Replication, delayed queue): chỉ nhắc tên khi liên quan.
-- Benchmark tự chạy: mọi con số hiệu năng đều có nguồn, số của vendor được ghi rõ.
+- Benchmark tự chạy: mọi con số hiệu năng đều có nguồn, số của vendor được ghi rõ. [Lab chương 16](./16-lab.md) chỉ để thấy hành vi, không đo năng lực broker.
 - Internals của Kafka/Pulsar/NATS/Redis: chỉ đủ để so sánh.
 - API reference đầy đủ của Spring AMQP; client ngôn ngữ khác Java.
 - Classic mirrored queue: chỉ như lịch sử (đã bị bỏ ở 4.0).
@@ -105,4 +109,5 @@ Bộ tài liệu **không** đề cập:
 - **Mức độ chắc chắn**: điều chưa xác minh được viết kèm rào đón ("mình chưa xác minh được…"); khi hai nguồn chính thức mâu thuẫn, tài liệu trình bày cả hai thay vì chọn một.
 - **Bảng trade-off** (mục N.4) luôn có cột "Khi nào thắng" và "Khi nào thua", và kết thúc bằng một khuyến nghị kèm điều kiện đổi ý.
 - **Best practice** (mục N.5) luôn có "khi không áp dụng"; **lỗi production** (mục N.6) theo thứ tự triệu chứng → nguyên nhân → phát hiện → khắc phục.
-- **Code** là Java 21 + Spring Boot 4.1 / Spring AMQP 4.1, cấu hình YAML, lệnh `rabbitmqctl` / `rabbitmq-diagnostics`.
+- **Case production** đặt cuối mục N.6, chỉ gồm sự cố có công ty và bài gốc đọc được. Chương nào chưa có thì ghi rõ là chưa có.
+- **Code** là Java 21 + Spring Boot 4.2 / Spring AMQP 4.2, cấu hình YAML, lệnh `rabbitmqctl` / `rabbitmq-diagnostics`.

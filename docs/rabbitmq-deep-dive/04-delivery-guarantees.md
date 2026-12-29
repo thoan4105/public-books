@@ -2,7 +2,7 @@
 title: Không mất message — publisher confirm, consumer ack, persistence, idempotency
 chapter: 4
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 4. Không mất message — publisher confirm, consumer ack, persistence, idempotency
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - Auto ack, manual ack và `AcknowledgeMode.AUTO` của Spring khác nhau ra sao?
 > - Duplicate sinh ra từ đâu, và vì sao không thể loại bỏ nó ở broker?
 > - Làm sao ghi DB và publish message mà không mất một trong hai?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2 và Spring AMQP 4.2.1 ngày 2026-12-29. Nếu bạn chạy RabbitMQ 4.3 trở lên với Spring AMQP cũ, đọc kỹ [bảng nack/reject ở 4.2.3](#423): message hỏng có thể lặp vô hạn.
 
 ## 4.1 Khái niệm & bài toán gốc
 
@@ -61,16 +64,29 @@ Có ba cách chờ confirm, khác nhau ở chỗ đánh đổi throughput lấy 
 
 Hai thuộc tính độc lập: queue **durable** sống sót qua restart; message **persistent** (`delivery_mode=2`) được ghi đĩa. Với classic queue cần *cả hai*: persistent message trong non-durable queue vẫn mất khi restart, transient message trong durable queue cũng vậy. Quorum queue đơn giản hơn: mọi message đều được ghi đĩa và nhân bản bất kể `delivery_mode`.
 
-### 4.2.3 Consumer acknowledgement
+### 4.2.3 Consumer acknowledgement {#423}
 
 Có hai chế độ ở mức AMQP:
 
 - **Automatic ack** (`autoAck=true`): broker coi message xong ngay khi ghi vào socket. Consumer crash lúc đang xử lý thì message mất. Đây là at-most-once.
 - **Manual ack**: consumer gọi `basic.ack` sau khi xử lý xong; `basic.nack` hoặc `basic.reject` khi thất bại, với `requeue=true` (đưa lại queue) hoặc `false` (dead-letter nếu có DLX, nếu không thì bỏ). Message chưa ack mà channel đóng thì broker tự đưa lại queue và đặt cờ `redelivered=true`.
 
-Một chỗ nhầm phổ biến: **`AcknowledgeMode.AUTO` của Spring AMQP không phải auto ack của AMQP**. Ở chế độ `AUTO` (mặc định của Spring), container dùng manual ack ở mức giao thức. Listener trả về bình thường thì container ack; listener ném exception thì container nack. Requeue hay không do `defaultRequeueRejected` quyết định, và giá trị này mặc định là `true`. `AmqpRejectAndDontRequeueException` luôn buộc *không* requeue. Muốn tương đương auto ack của AMQP, phải đặt `AcknowledgeMode.NONE`.
+Một chỗ nhầm phổ biến: **`AcknowledgeMode.AUTO` của Spring AMQP không phải auto ack của AMQP**. Ở chế độ `AUTO` (mặc định của Spring), container dùng manual ack ở mức giao thức. Listener trả về bình thường thì container ack; listener ném exception thì container trả message về (bằng nack hoặc reject, xem dưới). Requeue hay không do `defaultRequeueRejected` quyết định, và giá trị này mặc định là `true`. `AmqpRejectAndDontRequeueException` luôn buộc *không* requeue. Muốn tương đương auto ack của AMQP, phải đặt `AcknowledgeMode.NONE`.
 
-Hệ quả nguy hiểm của mặc định Spring: một exception do dữ liệu hỏng sẽ được requeue, giao lại, lỗi lại, thành vòng lặp nóng. Với quorum queue ở 4.0–4.2, vòng lặp này bị chặn bởi delivery limit (mặc định 20, chương 3). Từ 4.3, delivery limit chỉ đếm lần giao bị coi là thất bại: `basic.reject` có tính, `basic.nack` thì không, nên nó chỉ chặn được nếu framework của bạn trả lỗi bằng reject; hãy kiểm tra. Với classic queue thì không có gì chặn. Cách xử lý đúng nằm ở [chương 6](./06-failure-handling-dlx.md).
+Hệ quả nguy hiểm của mặc định Spring: một exception do dữ liệu hỏng sẽ được requeue, giao lại, lỗi lại, thành vòng lặp nóng. Với quorum queue ở 4.0–4.2, vòng lặp này bị chặn bởi delivery limit (mặc định 20, chương 3). Từ 4.3, delivery limit chỉ đếm lần giao bị coi là thất bại: `basic.reject` có tính, `basic.nack` thì không. Với classic queue thì không có gì chặn.
+
+Vậy Spring AMQP dùng lệnh nào? Mình đọc mã nguồn theo từng tag:
+
+| Spring AMQP | Listener ném exception | Trên RabbitMQ 4.3+, mặc định requeue |
+|---|---|---|
+| 3.2.0 và 3.2.8, 4.0.0–4.0.5, 4.1.0–4.1.1 | `basic.nack` | **Lặp vô hạn**, delivery limit không chặn |
+| 4.0.6+, 4.1.2+, 4.2.0+ | `basic.reject` khi chỉ có một message đang chờ | Dừng ở delivery limit |
+
+Bản mới vẫn dùng nack trong hai trường hợp: có nhiều message đang chờ ack (listener theo lô), hoặc listener tự nhận `Channel`/delivery tag để ack tay. Hai trường hợp đó cần DLX và không requeue.
+
+Kiểm tra dự án của bạn: `mvn dependency:tree | grep spring-rabbit`, hoặc `./gradlew dependencies | grep spring-rabbit`. [Lab 3](./16-lab.md#lab-3) chạy cùng một listener trên hai phiên bản.
+
+ Cách xử lý đúng nằm ở [chương 6](./06-failure-handling-dlx.md).
 
 ### 4.2.4 Duplicate và idempotent consumer
 
@@ -92,7 +108,7 @@ Chặng 0 không giải được bằng confirm. Nếu publish trước rồi co
 
 Bối cảnh: service đơn hàng của một sàn thương mại điện tử, khoảng 300 đơn/giây cao điểm, mỗi đơn phải sinh đúng một sự kiện `order.created` cho service thanh toán. Mất sự kiện thì khách đã đặt mà không bao giờ bị trừ tiền; trùng sự kiện thì có nguy cơ trừ hai lần.
 
-**Phía publisher**: outbox + relay publish có confirm (Spring Boot 4.1 / Spring AMQP 4.1).
+**Phía publisher**: outbox + relay publish có confirm (Spring Boot 4.2 / Spring AMQP 4.2).
 
 ```yaml
 spring:
@@ -195,13 +211,13 @@ Lý do thiết kế:
 
 - **Ack sau khi side effect đã bền vững, không ack trước.** Vì sao: ack trước rồi crash là mất; ack sau rồi crash chỉ trùng, và trùng thì xử lý được bằng idempotency. Khi không áp dụng: dữ liệu chấp nhận mất và throughput là ưu tiên.
 - **Đặt `message_id` ổn định ở nguồn.** Vì sao: dedup chỉ hoạt động khi bản gửi lại mang cùng định danh. Khi không áp dụng: thao tác tự nhiên idempotent theo khoá nghiệp vụ.
-- **Không ném exception cho lỗi dữ liệu khi `defaultRequeueRejected=true`.** Vì sao: message bị requeue và giao lại vô hạn (classic) hoặc tới delivery limit (quorum). Dùng `AmqpRejectAndDontRequeueException` hoặc đặt `default-requeue-rejected: false` kèm DLX. Khi không áp dụng: lỗi tạm thời mà bạn *muốn* thử lại ngay — nhưng ngay cả khi đó, retry có backoff tốt hơn ([chương 6](./06-failure-handling-dlx.md)).
+- **Không ném exception cho lỗi dữ liệu khi `defaultRequeueRejected=true`.** Vì sao: message bị requeue và giao lại vô hạn (classic, hoặc quorum với Spring AMQP cũ) hay tới delivery limit (quorum). Dùng `AmqpRejectAndDontRequeueException` hoặc đặt `default-requeue-rejected: false` kèm DLX. Khi không áp dụng: lỗi tạm thời mà bạn *muốn* thử lại ngay — nhưng ngay cả khi đó, retry có backoff tốt hơn ([chương 6](./06-failure-handling-dlx.md)).
 - **Giới hạn số message chờ confirm phía publisher.** Vì sao: nếu broker chậm hoặc bị chặn ([chương 7](./07-flow-control-resources.md)), map chờ confirm phình vô hạn trong RAM của ứng dụng. Khi không áp dụng: publisher đồng bộ.
 
 ## 4.6 Lỗi thường gặp trong production
 
 - **Triệu chứng**: thỉnh thoảng thiếu message dù đã bật confirm và mọi confirm đều ack. **Nguyên nhân**: message unroutable vẫn được ack. **Phát hiện**: `rabbitmq_global_messages_unroutable_dropped_total` / `rabbitmq_global_messages_unroutable_returned_total` tăng; queue AE có message. **Khắc phục**: `mandatory` + return callback hoặc AE (chương 2).
-- **Triệu chứng**: CPU consumer 100%, cùng một message xuất hiện trong log hàng nghìn lần. **Nguyên nhân**: exception + requeue mặc định của Spring trên classic queue. **Phát hiện**: `rabbitmq_global_messages_redelivered_total` tăng vọt; log lặp. **Khắc phục**: DLX + không requeue cho lỗi không phục hồi được; chuyển sang quorum queue để có delivery limit.
+- **Triệu chứng**: CPU consumer 100%, cùng một message xuất hiện trong log hàng nghìn lần. **Nguyên nhân**: exception + requeue mặc định của Spring trên classic queue; hoặc trên quorum queue 4.3+ với Spring AMQP cũ còn trả lỗi bằng nack (mục 4.2.3). **Phát hiện**: `rabbitmq_global_messages_redelivered_total` tăng vọt; log lặp. **Khắc phục**: DLX + không requeue cho lỗi không phục hồi được; chuyển sang quorum queue *và* nâng Spring AMQP để delivery limit có tác dụng.
 - **Triệu chứng**: khách bị trừ tiền hai lần sau sự cố mạng. **Nguyên nhân**: consumer không idempotent; message được giao lại sau khi channel đứt giữa xử lý và ack. **Phát hiện**: đối soát nghiệp vụ; log có `redelivered=true`. **Khắc phục**: bảng dedup cùng transaction.
 - **Triệu chứng**: bộ nhớ publisher tăng dần, cuối cùng OOM, trùng thời điểm broker có memory alarm. **Nguyên nhân**: broker ngừng đọc socket nên confirm không về, trong khi ứng dụng vẫn đưa message mới (hoặc bản gửi lại) vào hàng đợi nội bộ và map chờ confirm không có giới hạn. **Phát hiện**: heap ứng dụng; `connection.blocked`. **Khắc phục**: giới hạn số message in-flight; timeout confirm; xem [chương 7](./07-flow-control-resources.md).
 
@@ -226,3 +242,9 @@ Lý do thiết kế:
 - Spring AMQP 4.1.0 available (2026-06-09): https://spring.io/blog/2026/06/09/spring-amqp-4-1-0-available/
 - Chris Richardson — Pattern: Transactional outbox: https://microservices.io/patterns/data/transactional-outbox.html
 - RabbitMQ Java client API guide: https://www.rabbitmq.com/client-libraries/java-api-guide
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ docs — Quorum Queues (4.4): https://www.rabbitmq.com/docs/quorum-queues
+- RabbitMQ — Release notes 4.3.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.3.0.md
+- Spring AMQP — mã nguồn `BlockingQueueConsumer` (so sánh theo tag): https://github.com/spring-projects/spring-amqp/blob/v4.2.1/spring-rabbit/src/main/java/org/springframework/amqp/rabbit/listener/BlockingQueueConsumer.java

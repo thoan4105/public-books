@@ -34,6 +34,8 @@ Tài liệu phải vừa cung cấp kiến thức, vừa có ví dụ và đối
 - Base OS: SYN queue đã sửa theo mã nguồn kernel. Chưa có case production cho false sharing/cache (02) và coordinated omission (06), đã ghi rõ trong bài.
 - Base OS: bài gốc của Netflix (virtual thread) và Uber (cpuset) không mở được, chỉ nhắc tên, không trích số. `Pinning.java` chưa chạy trên JDK 24+.
 - Base OS: lab chỉ dùng JDK trên Windows vì Docker tắt. Chưa có lab cgroup thật, accept queue, THP trên Linux; bảng 38 đề ở `07` vẫn là đề bài.
+- RabbitMQ: lab chạy trên bản cài Windows của 4.4.2 (Erlang 28.5), chưa chạy qua `docker-compose.yml`. Mẫu bảng job PostgreSQL và đặt replica theo vùng (4.4) chưa chạy thử, bài ghi rõ.
+- RabbitMQ, chưa có case công khai đủ tốt: 06, 07, 08, 11, 12, 13, 14. Bài DoorDash chặn đọc tự động nên không kể (10).
 
 ## Tiến độ theo đợt
 
@@ -44,4 +46,5 @@ Tài liệu phải vừa cung cấp kiến thức, vừa có ví dụ và đối
 | 2 | Database: sửa 11 bài tầng 0–1 theo PG 19, viết 11 bài tầng 2–6, `07-lab.md`, `labs/database` | Đã push 2026-12-29 |
 | 3 | Distributed Systems (13 bài + `14-lab.md`, `labs/distributed`) và Redis theo 8.10.3 (17 bài + `18-lab.md`, `labs/redis`); viết lại `redis/15` | Đã viết xong 2026-12-29, đã push 2026-12-29 |
 | 4 | Base OS: sửa 7 bài, thêm case (Indeed, Twitter, GitHub, Cloudflare), pinning/JEP 491, `08-lab-chay-duoc.md`, `labs/base-os` (6 lab) | Đã push 2026-12-29 |
-| 5–6 | Xem mục 4 của kế hoạch | Chưa bắt đầu; tiếp theo là RabbitMQ |
+| 5a | RabbitMQ theo 4.4.2: sửa 15 chương + 4 phụ lục, case CircleCI (05), Prequel (15), benchmark ổ đĩa (03), PostgreSQL làm queue (15), `16-lab.md`, `labs/rabbitmq` (7 lab) | Xong 2026-12-29 |
+| 5b–6 | Event-Driven DDD, Clean Architecture, Design Patterns; rồi trang tra cứu theo sự cố | Chưa bắt đầu; tiếp theo là Event-Driven DDD |

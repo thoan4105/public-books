@@ -2,7 +2,7 @@
 title: Khi nào KHÔNG dùng RabbitMQ — anti-use-case, ma trận quyết định, kiến trúc lai
 chapter: 15
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 15. Khi nào KHÔNG dùng RabbitMQ — anti-use-case, ma trận quyết định, kiến trúc lai
@@ -16,7 +16,11 @@ updated: 2026-10-09
 > - Những use case nào RabbitMQ thua vì lý do cơ chế, không phải vì cấu hình?
 > - Với từng nhu cầu, công nghệ nào là mặc định hợp lý?
 > - Kiến trúc lai RabbitMQ + Kafka nên vẽ ranh giới ở đâu?
+> - Khi nào chỉ cần một bảng PostgreSQL, không cần broker?
 > - Đọc benchmark "X nhanh hơn Y" thế nào cho đúng?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2, Kafka 4.4.0 và PostgreSQL 19 ngày 2026-12-29.
 
 ## 15.1 Khái niệm & bài toán gốc
 
@@ -35,10 +39,11 @@ Lý do chương này tồn tại: một bộ tài liệu chỉ liệt kê điể
 | Backlog khổng lồ làm buffer dài ngày | Chi phí queue tăng theo backlog; alarm chặn toàn cluster | Chương 1 (chi phí theo backlog), chương 7 (alarm) | Log có retention: Kafka, hoặc stream nếu vừa đĩa |
 | Fan-in throughput rất cao cho analytics, đọc tuần tự | Trạng thái per-message và routing là chi phí thừa khi không ai cần | Mô hình queue | Kafka; RabbitMQ stream nếu đã có RabbitMQ |
 | Active-active đa vùng, RPO = 0 (RPO: lượng dữ liệu tối đa được phép mất khi sự cố) | Cluster cho LAN; federation/shovel bất đồng bộ | Raft qua WAN (chương 8) | Không broker nào trong bộ này cho RPO = 0 qua WAN mà không trả bằng latency ghi đồng bộ liên vùng. Thực tế: chấp nhận RPO > 0 (federation/shovel, Pulsar geo-replication tích hợp sẵn), hoặc đưa bảo đảm xuống tầng DB/ứng dụng |
+| Ít job, job ghi cùng DB, đội nhỏ | Thêm một hệ thống và phải lo dual-write | Vận hành; hai nơi lưu trạng thái | Bảng PostgreSQL làm queue ([15.2.4](#1524)) |
 | Đội không muốn vận hành broker | Self-hosted cần người hiểu Raft, alarm, nâng cấp | Vận hành | SQS/SNS; hoặc RabbitMQ managed (Amazon MQ, CloudAMQP) |
 | IoT hàng chục triệu kết nối, cần QoS 2 | Không có QoS 2, shared subscription; retained node-local | Plugin MQTT (chương 13) | EMQX, HiveMQ |
 
-### 15.2.2 Bức tranh của các đối thủ, tính tới 2026-10
+### 15.2.2 Bức tranh của các đối thủ, tính tới 2026-12
 
 - **Kafka**: chỉ còn KRaft (metadata dựa trên Raft, không còn ZooKeeper) từ 4.0. [Share group](./appendix-a-glossary.md#share-group-kafka) production-ready từ 4.2 mang ngữ nghĩa queue (ack từng record, không bảo đảm thứ tự, delivery count chỉ xấp xỉ), có DLQ từ 4.4 (phải tự bật), nhưng không có routing kiểu exchange. Chi tiết ở [bài share group](../kafka/14-share-groups.md). Tiered storage production-ready từ 3.9. Tài liệu KRaft của Confluent nêu thử nghiệm 2 triệu partition trên một cluster (gấp 10 lần giới hạn thời ZooKeeper); đây là giới hạn ở tầng metadata, không phải con số nên đặt cho production.
 - **Pulsar**: log với storage tách khỏi broker (BookKeeper), bốn subscription type (exclusive, shared, failover, key_shared) phủ cả ngữ nghĩa queue lẫn log; multi-tenancy, tiered storage và geo-replication là tính năng tích hợp. Đổi lại: nhiều thành phần để vận hành. Các chi tiết BookKeeper/tiered/geo-replication ở đây là kiến thức nền, mình không xác minh lại cho bộ tài liệu này.
@@ -55,6 +60,47 @@ Benchmark được trích dẫn nhiều nhất là bài của Confluent (08/2020
 3. **So sánh sai mô hình**: đo throughput append tuần tự là đo đúng thứ log giỏi. Benchmark đó không đo chi phí ack từng message, routing, hay retry, là những thứ queue làm mà log không làm.
 
 Quy tắc đọc benchmark: kiểm tra phiên bản, cấu hình độ bền (fsync, replication, ack), kích thước batch và message, ai trả tiền làm benchmark, và *thao tác được đo có phải thao tác hệ thống của bạn cần không*. Trang so sánh chính thức của RabbitMQ (cũng là vendor) viết rằng không bên nào có lợi thế tốc độ mang tính cấu trúc ("Neither has a structural speed advantage over the other here") và nêu số liệu stream mà không công bố setup, nên hãy đọc nó với cùng mức hoài nghi. Khi tự đo, dùng PerfTest (công cụ đo tải chính thức của RabbitMQ) hoặc OMB (OpenMessaging Benchmark, công cụ của bài Confluent) với cấu hình độ bền thật của bạn.
+
+### 15.2.4 PostgreSQL làm queue {#1524}
+
+Nếu bạn đã có PostgreSQL và job không nhiều, một bảng có thể thay broker. Từ khoá là `FOR UPDATE SKIP LOCKED`: worker khoá dòng nó lấy, worker khác bỏ qua dòng đang bị khoá thay vì chờ.
+
+```sql
+CREATE TABLE job (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  payload      jsonb NOT NULL,
+  status       text NOT NULL DEFAULT 'ready',      -- ready, running, dead
+  run_at       timestamptz NOT NULL DEFAULT now(), -- hẹn giờ, retry
+  locked_until timestamptz,
+  attempts     int NOT NULL DEFAULT 0
+);
+CREATE INDEX job_pick ON job (run_at) WHERE status = 'ready';
+
+-- Lấy một job. Transaction này kết thúc ngay, không giữ khoá trong lúc làm việc.
+UPDATE job SET status = 'running', attempts = attempts + 1,
+               locked_until = now() + interval '10 minutes'
+WHERE id = (SELECT id FROM job
+            WHERE status = 'ready' AND run_at <= now()
+            ORDER BY run_at
+            FOR UPDATE SKIP LOCKED LIMIT 1)
+RETURNING id, payload, attempts;
+```
+
+Xong việc thì `DELETE`. Lỗi thì đặt lại `ready` với `run_at` lùi về sau. Một job định kỳ đưa các dòng `running` đã quá `locked_until` về `ready`, đóng vai trò consumer timeout. Đây là mẫu để hiểu cơ chế, mình chưa chạy thử.
+
+| | Bảng PostgreSQL | RabbitMQ quorum queue |
+|---|---|---|
+| Ghi nghiệp vụ và tạo job | Một transaction, không cần outbox | Cần [outbox](./04-delivery-guarantees.md) |
+| Xem, sửa, huỷ một job đang chờ | `SELECT` / `UPDATE` | Không làm được từng message |
+| Retry, hẹn giờ, DLQ | Tự viết, vài dòng SQL | Có sẵn |
+| Fan-out nhiều nhóm, định tuyến | Tự viết | Có sẵn |
+| Độ trễ nhận việc | Theo chu kỳ hỏi, hoặc thêm `LISTEN/NOTIFY` | Đẩy ngay |
+| Tải lên DB chính | Mỗi job vài lần ghi, sinh dòng chết phải vacuum | Không đụng DB |
+| Vận hành | Không thêm hệ thống | Thêm một cluster |
+
+Hai chỗ hay hỏng. Một, giữ transaction mở suốt lúc xử lý job dài: khoá giữ lâu và chặn vacuum cả database (xem [bộ Database](../database-internals/README.md)). Hai, bảng job chung DB với nghiệp vụ, nên một đợt job dồn sẽ làm chậm cả trang web.
+
+**Dùng khi**: job sinh ra từ thay đổi trong chính DB đó, chỉ một nhóm xử lý, và DB còn dư sức. **Chuyển sang broker khi**: nhiều service cùng nhận, cần định tuyến, hoặc số lần ghi cho job đã đáng kể so với tải nghiệp vụ. Không có ngưỡng job/giây chung cho mọi hệ; hãy đo trên DB của bạn.
 
 ## 15.3 Ví dụ thực tế
 
@@ -83,6 +129,7 @@ Ma trận quyết định, tổng hợp từ chương 10–14. Mỗi ô là lự
 
 | Nhu cầu chính | Mặc định | Đổi sang… khi | Chương |
 |---|---|---|---|
+| Ít job, một nhóm xử lý, đã có PostgreSQL | Bảng PostgreSQL + `SKIP LOCKED` | RabbitMQ khi nhiều service nhận, cần định tuyến, hoặc DB chính bắt đầu chịu tải vì job | 15 |
 | Job nền, thời gian xử lý biến động | RabbitMQ quorum queue | Kafka share group khi job đã là sự kiện trên Kafka; SQS khi ở AWS, không muốn vận hành | 10 |
 | Fan-out có lọc tới nhiều nhóm | RabbitMQ topic/headers exchange | SNS filter policy khi ở AWS và cần lọc body; NATS khi cần nhẹ, độ trễ thấp; Kafka khi các nhóm đọc gần như toàn bộ dữ liệu | 11 |
 | Command, request-reply | RabbitMQ | HTTP/gRPC cho query cần latency thấp nhất; NATS cho RPC nhẹ | 12 |
@@ -101,6 +148,7 @@ Trục định tuyến quyết định dòng fan-out có lọc: lọc ở broker
 | Pulsar | Log + 4 subscription type | Cần cả queue và log trong một hệ, multi-tenancy, geo-replication | Nhiều thành phần, cộng đồng nhỏ hơn Kafka | Cao |
 | NATS JetStream | Subject + stream | Nhẹ, edge, RPC, độ trễ thấp | Hệ sinh thái tích hợp nhỏ hơn | Thấp |
 | Redis Streams | Log trong bộ nhớ | Đã có Redis, dữ liệu ngắn hạn, latency thấp | Độ bền phụ thuộc AOF; dung lượng giới hạn bởi RAM | Thấp nếu đã có Redis |
+| Bảng PostgreSQL | Bảng + khoá dòng | Ít job, cần transaction chung với nghiệp vụ, muốn xem và sửa từng job | Fan-out, định tuyến, tải ghi cao | Rất thấp nếu đã có PostgreSQL |
 | SQS/SNS | Queue managed + fan-out managed | Không muốn vận hành; đã ở AWS | Gắn với AWS; giới hạn kích thước, delay, FIFO throughput | Rất thấp |
 
 **Khuyến nghị (opinion).** Với một hệ thống backend điển hình có job, command và sự kiện: **RabbitMQ cho mô hình queue, cộng log (Kafka nếu đã có hoặc có nhu cầu hệ sinh thái, nếu không thì RabbitMQ stream) cho sự kiện cần đọc lại**. Cột chi phí vận hành ở bảng trên là đánh giá của mình, dựa trên số thành phần phải tự vận hành và mức hiểu cơ chế lỗi cần có (ví dụ Kafka "Cao" vì partition, rebalancing và hệ sinh thái Connect, dù đã bỏ ZooKeeper). Mình chỉ dồn về *một* công nghệ *tự vận hành* khi đội nhỏ, và khi đó chọn công nghệ phủ được loại nhu cầu chiếm đa số; công nghệ thứ hai nếu cần thì dùng managed (như ví dụ 15.3), vì managed chuyển gánh nặng hiểu cơ chế lỗi sang nhà cung cấp. Phần thiểu số chấp nhận chạy kém tối ưu. Giới kiến trúc thật sự chia hai phe ở đây. Một phe ("Kafka là xương sống cho mọi thứ") lập luận rằng một log duy nhất làm nguồn sự thật đơn giản hoá kiến trúc dữ liệu, và share group đã lấp phần lớn khoảng trống queue. Phe kia (gồm mình) cho rằng retry, routing và tooling cho job vẫn là công việc thật mà Kafka bắt bạn tự viết. Phe nào đúng phụ thuộc tỉ lệ command/event trong hệ thống của bạn.
@@ -120,14 +168,43 @@ Trục định tuyến quyết định dòng fan-out có lọc: lọc ở broker
 - **Triệu chứng**: chọn công nghệ dựa trên benchmark "nhanh gấp N lần", sau đó throughput thực tế không như kỳ vọng. **Nguyên nhân**: benchmark đo batch lớn/độ bền thấp; hệ thống thật gửi từng message với độ bền cao. **Phát hiện**: so cấu hình benchmark với cấu hình thật. **Khắc phục**: tự đo bằng PerfTest/OMB với cấu hình độ bền thật.
 - **Triệu chứng**: chuyển lên RabbitMQ managed rồi tính năng replay ngừng hoạt động. **Nguyên nhân**: dịch vụ managed không hỗ trợ stream. **Phát hiện**: qua tài liệu dịch vụ trước khi chuyển, vì khai báo có thể không báo lỗi. **Khắc phục**: kiểm tra danh sách tính năng trước khi chuyển; tách luồng replay sang Kafka managed.
 
+### Case production: Prequel bỏ RabbitMQ, dùng PostgreSQL {#case-prequel}
+
+**Bối cảnh.** Prequel đồng bộ dữ liệu giữa các database của khách. Mỗi lần chuyển là một job: nhanh nhất vài giây, lâu nhất vài giờ, tổng cộng vài nghìn job mỗi ngày. Họ dùng RabbitMQ qua một lớp bọc tự viết bằng Go, ack thủ công.
+
+**Triệu chứng.** Khách báo có job trễ tới vài giờ. Queue không dồn, worker khoẻ, đa số job chạy bình thường. Trước đó họ đã gặp lỗi khác: consumer mất kết nối thì kết nối lại hai lần, số luồng tăng theo cấp số nhân.
+
+**Cơ chế, theo lời họ.** Worker đang chạy một job nhiều giờ vẫn được giao thêm message kế tiếp. Message đó nằm chờ trong worker bận, worker rảnh không lấy được. Họ đã đặt prefetch bằng 1 và kết luận không có cách nào tắt việc lấy trước.
+
+**Chỗ cần đọc kỹ.** Prefetch đếm message *đã giao mà chưa ack*. Nếu worker chỉ ack **sau khi xong việc**, prefetch 1 nghĩa là không có message thứ hai. Triệu chứng họ tả lại giống hệt trường hợp ack **ngay khi nhận**. Nhiều người trên Hacker News chỉ ra điều này. Đây là suy luận, vì Prequel không công bố code; chính họ cũng viết rằng có khả năng cao là họ dùng sai.
+
+[Lab 4](./16-lab.md#lab-4) đo đúng ba trường hợp với một job 6 giây và năm job ngắn:
+
+| Cấu hình | Job ngắn đầu tiên phải chờ |
+|---|---|
+| Prefetch 1, ack sau khi xong | 0,1 giây |
+| Prefetch 1, ack ngay khi nhận | **6,0 giây** |
+| Prefetch 250, ack sau khi xong | **6,0 giây** |
+
+**Cách xử lý.** Họ thay RabbitMQ bằng một bảng PostgreSQL. Mất nửa ngày, bớt 580 dòng code.
+
+**Áp vào hệ thống của bạn.**
+
+- Job dài: đặt prefetch 1 **và** ack sau khi xong. Trong Spring AMQP, `AcknowledgeMode.AUTO` với listener đồng bộ là ack sau. Nhưng listener đẩy việc sang thread khác rồi trả về ngay thì thành ack trước.
+- Queue không dồn mà vẫn có job chờ lâu: đo thời gian từ lúc publish tới lúc *bắt đầu chạy*, đừng chỉ nhìn độ sâu queue.
+- Vài nghìn job mỗi ngày là tải rất nhỏ. Với quy mô đó, bảng PostgreSQL là lựa chọn hợp lý ngay từ đầu, kể cả khi RabbitMQ được cấu hình đúng.
+
+**Giới hạn.** Một công ty, một kiểu job. Bài học là "chọn thứ đội mình hiểu cặn kẽ", không phải "PostgreSQL tốt hơn RabbitMQ".
+
 ## 15.7 Câu hỏi Senior/Architect
 
 1. Vì sao "RabbitMQ hay Kafka" là câu hỏi sai, và câu hỏi đúng là gì? *Ý chính*: queue so với log theo từng nhu cầu; ràng buộc vận hành; thường là cả hai.
 2. Liệt kê ba anti-use-case của RabbitMQ và lý do cơ chế của từng cái. *Ý chính*: event store (xoá khi ack, không compaction), stream processing (hệ sinh thái), backlog khổng lồ (chi phí theo backlog, alarm toàn cluster).
 3. Share group của Kafka thu hẹp khoảng cách với RabbitMQ tới đâu, tính tới Kafka 4.4? *Ý chính*: ack từng record; không thứ tự; delivery count xấp xỉ; DLQ có từ 4.4 nhưng phải tự bật; không routing kiểu exchange.
-4. Phân tích benchmark Confluent 2020: bạn tin phần nào, bỏ phần nào khi đánh giá RabbitMQ 4.3? *Ý chính*: mirrored queue đã bỏ; vendor; thao tác đo là append tuần tự.
+4. Phân tích benchmark Confluent 2020: bạn tin phần nào, bỏ phần nào khi đánh giá RabbitMQ 4.4? *Ý chính*: mirrored queue đã bỏ; vendor; thao tác đo là append tuần tự.
 5. Thiết kế kiến trúc lai cho một đội platform 4 người. Cái gì tự vận hành, cái gì managed, ranh giới ở đâu? *Ý chính*: một broker tự vận hành; cái thứ hai managed; một hướng chảy qua outbox/connector.
 6. Khi nào SQS/SNS là câu trả lời đúng dù RabbitMQ "nhiều tính năng hơn"? *Ý chính*: chi phí vận hành bằng 0, nhu cầu nằm trong giới hạn; gắn với AWS là chấp nhận được.
+7. Đội 5 người, 2.000 job mỗi ngày, đã có PostgreSQL. Bạn có thêm RabbitMQ không? *Ý chính*: không, trừ khi cần fan-out hoặc định tuyến; tránh dual-write; không giữ transaction trong lúc chạy job; điều gì khiến bạn đổi ý.
 
 ## Nguồn tham khảo
 
@@ -146,3 +223,10 @@ Trục định tuyến quyết định dòng fan-out có lọc: lọc ở broker
 - AWS — Amazon MQ for RabbitMQ version management: https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/rabbitmq-version-management.html
 - AWS — Amazon MQ RabbitMQ 4: https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/rabbitmq-4.html
 - Confluent — RabbitMQ Source Connector: https://docs.confluent.io/kafka-connectors/rabbitmq-source/current/overview.html
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- Prequel — SQL Maxis: Why We Ditched RabbitMQ And Replaced It With A Postgres Queue (2023-04-11): https://www.prequel.co/blog/sql-maxis-why-we-ditched-rabbitmq-and-replaced-it-with-a-postgres-queue
+- Hacker News — thảo luận bài của Prequel (ý kiến cá nhân, không phải số đo): https://news.ycombinator.com/item?id=35526846
+- PostgreSQL 19 — SELECT, mệnh đề khoá dòng: https://www.postgresql.org/docs/19/sql-select.html
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md

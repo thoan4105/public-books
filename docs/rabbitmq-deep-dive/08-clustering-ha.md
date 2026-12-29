@@ -2,7 +2,7 @@
 title: Cluster, HA và đa trung tâm dữ liệu
 chapter: 8
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 8. Cluster, HA và đa trung tâm dữ liệu
@@ -16,8 +16,11 @@ updated: 2026-10-09
 > - Cluster lưu gì chung, cái gì không, và Khepri thay đổi gì?
 > - Khi mạng chia cắt, phía nào tiếp tục chạy?
 > - Vì sao số node nên lẻ, và tối đa bao nhiêu là hợp lý?
-> - Nâng cấp từ 3.13 lên 4.3 phải đi đường nào?
+> - Nâng cấp từ 3.13 lên 4.4 phải đi đường nào?
 > - Federation và shovel khác nhau ra sao, khi nào dùng cái nào?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2 ngày 2026-12-29. Từ 4.3 chỉ còn Khepri. Mới ở 4.4: đặt replica của quorum queue theo vùng (AZ).
 
 ## 8.1 Khái niệm & bài toán gốc
 
@@ -31,7 +34,7 @@ Có hai câu hỏi HA tách biệt. Thứ nhất, metadata có nhất quán khi 
 
 Trước đây metadata nằm trong Mnesia, cơ sở dữ liệu phân tán của Erlang. Mnesia không có cơ chế đồng thuận mạnh: khi mạng chia cắt, mỗi phía có thể tiếp tục ghi, dẫn tới *split-brain*. RabbitMQ phải thêm các chiến lược xử lý sau sự cố (`ignore`, `pause_minority`, `autoheal`), mỗi chiến lược đánh đổi khả dụng lấy nhất quán theo một cách.
 
-Khepri thay Mnesia bằng một store dựa trên Raft, với một replica trên mỗi node. Lộ trình: experimental ở 3.13, được hỗ trợ chính thức ở 4.0, mặc định cho cluster mới ở 4.2, và **là metadata store duy nhất ở 4.3** (Mnesia bị loại bỏ). Trang docs "partitions" của 4.3 nói rõ: các key `cluster_partition_handling` vẫn được chấp nhận để tương thích ngược nhưng **không có tác dụng**, và các chế độ `ignore`/`pause_minority`/`autoheal` không còn tồn tại. Tại thời điểm viết (2026-10), trang "metadata store" vẫn dùng thì tương lai cho việc loại bỏ Mnesia; hãy coi trang "partitions" và blog 4.3 là nguồn hiện hành.
+Khepri thay Mnesia bằng một store dựa trên Raft, với một replica trên mỗi node. Lộ trình: experimental ở 3.13, được hỗ trợ chính thức ở 4.0, mặc định cho cluster mới ở 4.2, và **là metadata store duy nhất ở 4.3** (Mnesia bị loại bỏ). Trang docs "partitions" của 4.3 nói rõ: các key `cluster_partition_handling` vẫn được chấp nhận để tương thích ngược nhưng **không có tác dụng**, và các chế độ `ignore`/`pause_minority`/`autoheal` không còn tồn tại. Khi lên 4.3 trở đi, hãy xoá các key đó khỏi `rabbitmq.conf` để người sau không tưởng chúng còn tác dụng.
 
 ### 8.2.2 Mạng chia cắt: quy tắc đa số
 
@@ -59,6 +62,16 @@ Hành vi partition ở các bản 4.0–4.2 khi cluster đã bật Khepri nhưng
 Raft cần đa số, nên cluster 2 node **không chịu được** mất node nào (mất 1 thì còn 1/2, không phải đa số). Docs khuyến nghị mạnh số node lẻ: 1, 3, 5, 7. Cluster 4 hoặc 6 node có cùng mức chịu lỗi với 3 hoặc 5 nhưng tốn thêm một node. Với quorum queue, docs khuyến nghị không đặt trên hơn 7 node và lưu ý hiệu năng giảm khi vượt 5 replica (chương 3). Nếu cần trải trên nhiều data center trong cùng một cluster (khi độ trễ cho phép, xem 8.2.5), cần ít nhất 3 site để mất một site vẫn còn đa số.
 
 Kích thước nhóm mặc định của quorum queue là 3. Trong cluster 5 node, mỗi quorum queue chỉ nằm trên 3 trong 5 node. Thêm node *không* tự động thêm replica cho queue đã tồn tại. Công cụ quản lý thành viên: `rabbitmq-queues add_member`, `delete_member`, `grow` (thêm replica trên node mới cho nhiều queue), `shrink`. Docs quorum queue mô tả **continuous membership reconciliation**: broker tự điều chỉnh số replica về mục tiêu. Tính năng này **tắt theo mặc định** (`quorum_queue.continuous_membership_reconciliation.enabled = false`); chu kỳ mặc định 3.600.000 ms (1 giờ).
+
+**Đặt replica theo vùng (từ 4.4).** Cluster 6 node trên 3 vùng có thể xui xẻo đặt hai replica của một queue vào cùng một vùng; mất vùng đó là mất đa số. Bản 4.4 cho gắn nhãn node rồi yêu cầu rải theo nhãn:
+
+```ini
+# rabbitmq.conf, mỗi node ghi vùng của nó
+node_tags.az = az1
+quorum_queue.member_placement_tag = az
+```
+
+Cũng đặt được theo queue bằng policy `member-placement-tag` hoặc argument `x-member-placement-tag`. Mình chưa chạy thử tính năng này trên cluster nhiều vùng.
 
 ### 8.2.4 Hình thành cluster và client
 
@@ -92,9 +105,10 @@ Docs ưu tiên **rolling upgrade** (nâng từng node trong cluster đang chạy
 | 3.13.x | 4.0, 4.1, 4.2 |
 | 4.0.x | 4.1, 4.2 |
 | 4.1.x | 4.2 |
-| 4.2.x | 4.3 |
+| 4.2.x | 4.3, 4.4 |
+| 4.3.x | 4.4 |
 
-4.3 chỉ lên được từ 4.2, nên từ 3.13 phải đi 3.13 → 4.2 → 4.3. Trước khi lên 4.3, hãy chắc chắn cluster đã chạy trên Khepri (feature flag `khepri_db`), vì 4.3 không còn Mnesia. Riêng cluster 3.13 *đã bật Khepri* (khi đó Khepri còn experimental) **không nâng cấp được lên 4.x**, bắt buộc blue-green.
+Vậy từ 3.13 phải đi 3.13 → 4.2 → 4.4. Trước khi rời 4.2, hãy chắc chắn cluster đã chạy trên Khepri (feature flag `khepri_db`), vì từ 4.3 không còn Mnesia. Một điểm không quay lui của 4.4: classic queue ghi file theo định dạng mới, nên node đã có file đó **không hạ xuống 4.3 được**. Riêng cluster 3.13 *đã bật Khepri* (khi đó Khepri còn experimental) **không nâng cấp được lên 4.x**, bắt buộc blue-green.
 
 ## 8.3 Ví dụ thực tế
 
@@ -118,8 +132,8 @@ rabbitmqctl set_parameter shovel hn-to-hcm-events '{
 ```
 
 ```bash
-# Kiểm tra trước khi nâng cấp mỗi cluster lên 4.3
-rabbitmq-diagnostics check_local_alarms
+# Kiểm tra trước khi nâng cấp mỗi cluster lên 4.4
+rabbitmq-diagnostics check_alarms
 rabbitmqctl list_feature_flags        # mọi stable flag phải "enabled"
 rabbitmqctl enable_feature_flag all
 rabbitmq-diagnostics list_deprecated_features
@@ -157,9 +171,12 @@ Lý do thiết kế:
 
 - **Triệu chứng**: sau khi một node chết, một số queue không dùng được dù cluster 3 node "có HA". **Nguyên nhân**: đó là classic queue (từ 4.0 không còn mirroring). **Phát hiện**: `rabbitmqctl list_queues name type` (lọc `classic`) và kiểm tra queue đó nằm trên node nào trong management UI hoặc HTTP API. **Khắc phục**: chuyển sang quorum queue.
 - **Triệu chứng**: thêm 2 node mới vào cluster nhưng chúng gần như không có tải; node cũ vẫn quá tải. **Nguyên nhân**: replica và leader của queue cũ không tự di chuyển. **Phát hiện**: phân bố leader/replica theo node. **Khắc phục**: `rabbitmq-queues grow` rồi `rebalance`; bật reconciliation nếu phù hợp.
-- **Triệu chứng**: nâng cấp từ 3.13 thẳng lên 4.3 thất bại. **Nguyên nhân**: 4.3 chỉ lên được từ 4.2. **Phát hiện**: log khởi động, kiểm tra feature flag. **Khắc phục**: 3.13 → 4.2 → 4.3; bật mọi feature flag ở mỗi bước; nếu 3.13 đã bật Khepri thì dùng blue-green.
+- **Triệu chứng**: nâng cấp từ 3.13 thẳng lên 4.3 hoặc 4.4 thất bại. **Nguyên nhân**: cả hai chỉ lên được từ 4.2 trở đi. **Phát hiện**: log khởi động, kiểm tra feature flag. **Khắc phục**: 3.13 → 4.2 → 4.4; bật mọi feature flag ở mỗi bước; nếu 3.13 đã bật Khepri thì dùng blue-green.
 - **Triệu chứng**: cluster trải hai DC, mỗi lần mạng chập chờn thì latency publish tăng vọt và leader bị bầu lại liên tục. **Nguyên nhân**: Raft trên liên kết WAN không ổn định. **Phát hiện**: `rabbitmq_raft_term` tăng nhanh; latency confirm. **Khắc phục**: tách thành cluster theo DC + shovel/federation.
 - **Triệu chứng**: shovel ngừng chuyển, message dồn ở queue nguồn. **Nguyên nhân**: liên kết đứt, credential hết hạn, hoặc đích có alarm. **Phát hiện**: trạng thái shovel (`rabbitmqctl shovel_status`); độ sâu queue nguồn. **Khắc phục**: alert trên trạng thái shovel và độ sâu queue nguồn.
+
+!!! note "Case production liên quan"
+    Mình chưa tìm được postmortem công khai về mất đa số trên cluster chạy Khepri. Về rủi ro của việc nâng cấp, đọc case [CircleCI ở chương 5](./05-consumer-flow.md#case-circleci): đọc changelog là chưa đủ, phải theo dõi số consumer trong 24 giờ sau khi nâng.
 
 ## 8.7 Câu hỏi Senior/Architect
 
@@ -168,7 +185,7 @@ Lý do thiết kế:
 3. Một classic queue và một quorum queue cùng nằm trên node thuộc phía thiểu số khi mạng chia cắt. Client ở phía đa số thấy gì với từng queue? *Ý chính*: classic không dùng được; quorum bầu leader mới ở phía đa số nếu có đủ replica.
 4. Thiết kế đa DC cho lệnh thanh toán với yêu cầu "mất một DC không mất lệnh nào". RabbitMQ open source đáp ứng tới đâu? *Ý chính*: cluster trải 3 site độ trễ thấp cho RPO = 0; hai cluster + shovel thì RPO > 0; ranh giới với giải pháp thương mại.
 5. Federation và shovel: chọn cái nào để gom sự kiện từ 10 cửa hàng về trung tâm? *Ý chính*: shovel (một chiều, vô điều kiện) hoặc exchange federation; chi phí cấu hình; ai khởi tạo kết nối qua firewall.
-6. Lên kế hoạch nâng cấp một cluster 3.13 (Mnesia) lên 4.3 với downtime tối thiểu. *Ý chính*: 3.13 → 4.2 → 4.3, rolling, bật feature flag và `khepri_db`, kiểm tra deprecated feature, quorum giữ được.
+6. Lên kế hoạch nâng cấp một cluster 3.13 (Mnesia) lên 4.4 với downtime tối thiểu. *Ý chính*: 3.13 → 4.2 → 4.4, rolling, bật feature flag và `khepri_db`, kiểm tra deprecated feature, quorum giữ được.
 
 ## Nguồn tham khảo
 
@@ -183,3 +200,9 @@ Lý do thiết kế:
 - RabbitMQ docs — Shovel Plugin: https://www.rabbitmq.com/docs/shovel
 - RabbitMQ docs — Production Checklist: https://www.rabbitmq.com/docs/production-checklist
 - RabbitMQ Java client API guide (automatic recovery): https://www.rabbitmq.com/client-libraries/java-api-guide
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ docs — Upgrading RabbitMQ (4.4): https://www.rabbitmq.com/docs/upgrade
+- RabbitMQ docs — Quorum Queues (4.4): https://www.rabbitmq.com/docs/quorum-queues
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md

@@ -1,7 +1,7 @@
 ---
 title: Phụ lục A — Thuật ngữ
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # A. Thuật ngữ
@@ -96,7 +96,7 @@ Một kết nối TCP (thường kèm TLS) giữa client và node, sống lâu.
 Exchange (plugin đi kèm) phân phối message vào các queue theo hash của routing key/header/property, theo trọng số binding.
 
 - **Chương**: [14](./14-usecase-ordering-streams.md)
-- **Dễ nhầm với**: partitioner của Kafka (Kafka gán key→partition ổn định; consistent hash exchange không ổn định khi topology đổi)
+- **Dễ nhầm với**: partitioner của Kafka (Kafka gán key→partition ổn định; consistent hash exchange không ổn định khi topology đổi); `x-modulus-hash` (chia dư, ổn định khi số queue cố định)
 
 ## consumer
 
@@ -128,7 +128,7 @@ Nhóm consumer Kafka chia partition: mỗi partition chỉ được một consum
 
 ## consumer timeout
 
-Thời hạn tối đa từ lúc giao tới lúc ack; quá hạn broker cancel consumer hoặc đóng channel.
+Thời hạn tối đa từ lúc giao tới lúc ack; quá hạn broker huỷ consumer (từ 4.3, chỉ quorum queue) hoặc đóng channel (bản cũ).
 
 - **Chương**: [5](./05-consumer-flow.md)
 - **Dễ nhầm với**: TTL (thời hạn message nằm trong queue)
@@ -147,6 +147,13 @@ Exchange nhận message bị loại khỏi queue vì rejected, expired, maxlen h
 - **Chương**: [6](./06-failure-handling-dlx.md)
 - **Dễ nhầm với**: alternate exchange
 
+## delayed message
+
+Message được broker nhận ngay nhưng chỉ giao từ một thời điểm định trước (`x-opt-delivery-time`). Có sẵn ở quorum queue từ RabbitMQ 4.4.
+
+- **Chương**: [6](./06-failure-handling-dlx.md)
+- **Dễ nhầm với**: delayed retry (trễ cho message *bị trả về*), TTL (hết hạn, không phải hẹn giờ)
+
 ## delivery guarantee
 
 Mức bảo đảm số lần message được xử lý. RabbitMQ cung cấp at-least-once; exactly-once chỉ đạt được ở mức xử lý nhờ idempotency.
@@ -156,7 +163,7 @@ Mức bảo đảm số lần message được xử lý. RabbitMQ cung cấp at-
 
 ## delivery limit
 
-Số lần giao thất bại tối đa của quorum queue trước khi message bị dead-letter hoặc bỏ. Mặc định 20 từ 4.0.
+Số lần giao thất bại tối đa của quorum queue trước khi message bị dead-letter hoặc bỏ. Mặc định 20 từ 4.0. Từ 4.3, `basic.nack` và hết consumer timeout không được tính.
 
 - **Chương**: [3](./03-queue-types.md)
 - **Dễ nhầm với**: retry count phía client
@@ -463,7 +470,7 @@ Cơ chế Kafka (production-ready từ 4.2) cho nhiều consumer cùng đọc m�
 
 ## shared subscription
 
-Nhiều client MQTT cùng subscribe `$share/<group>/<topic>`, mỗi message chỉ tới một client trong nhóm — competing consumers phía MQTT. RabbitMQ 4.3 chưa hỗ trợ.
+Nhiều client MQTT cùng subscribe `$share/<group>/<topic>`, mỗi message chỉ tới một client trong nhóm — competing consumers phía MQTT. RabbitMQ 4.4 chưa hỗ trợ.
 
 - **Chương**: [13](./13-usecase-iot-multiprotocol.md)
 - **Dễ nhầm với**: competing consumers trên queue AMQP (RabbitMQ hỗ trợ)

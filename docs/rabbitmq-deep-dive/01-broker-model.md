@@ -2,7 +2,7 @@
 title: RabbitMQ là loại broker gì — queue vs log, smart broker, và bản đồ đối thủ
 chapter: 1
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 1. RabbitMQ là loại broker gì — queue vs log, smart broker, và bản đồ đối thủ
@@ -130,7 +130,7 @@ Lưu ý giới hạn "một queue = một process" đến từ cách RabbitMQ c�
 
 RabbitMQ xuất hiện năm 2007, do Rabbit Technologies (liên doanh giữa LShift và CohesiveFT) phát triển. Theo Wikipedia, dự án qua tay SpringSource/VMware (2010) và Pivotal (2013), về lại VMware (2019), và hiện do Broadcom phát triển. Lịch sử này chỉ có nguồn thứ cấp, nên đừng dùng làm luận cứ kỹ thuật. Licence hiện là MPL 2.0, chuyển từ MPL 1.1 vào năm 2020.
 
-Giao thức gốc là AMQP 0-9-1. AMQP 1.0, chuẩn OASIS từ 31/10/2012 và ISO/IEC 19464:2014, là một giao thức *khác*: nó không định nghĩa exchange, queue hay binding. RabbitMQ 4.0 hỗ trợ AMQP 1.0 native và bỏ classic mirrored queue. Tính tới 2026-10-07, bản GA mới nhất là **RabbitMQ 4.3.6** (series 4.3 phát hành 23/04/2026). Từ 31/05/2024, bản community chỉ được vá trên series mới nhất. Mọi chi tiết phiên bản trong bộ tài liệu này đều "tính tới 2026-10".
+Giao thức gốc là AMQP 0-9-1. AMQP 1.0, chuẩn OASIS từ 31/10/2012 và ISO/IEC 19464:2014, là một giao thức *khác*: nó không định nghĩa exchange, queue hay binding. RabbitMQ 4.0 hỗ trợ AMQP 1.0 native và bỏ classic mirrored queue. Tính tới 2026-12-29, bản GA mới nhất là **RabbitMQ 4.4.2** (4.4.0 phát hành 20/10/2026). Bản vá cộng đồng cho 4.3 dừng ngày 31/01/2027, cho 4.4 dừng ngày 31/07/2027; 4.2 đã hết hạn từ 31/07/2026. Từ 31/05/2024, bản community chỉ được vá trên series mới nhất. Mọi chi tiết phiên bản trong bộ tài liệu này đều "tính tới 2026-12".
 
 ## 1.3 Ví dụ thực tế
 
@@ -144,7 +144,7 @@ Bối cảnh: hệ thống thương mại điện tử khoảng 300 đơn/giây 
 | Email | Có: mỗi email một job, retry khi SMTP lỗi | Không | Queue |
 | Analytics | Không: xử lý theo lô, theo offset | Có: tính lại khi đổi công thức | Log |
 
-Topology RabbitMQ cho hai consumer đầu viết bằng Spring AMQP (Spring Boot 4.1 / Spring AMQP 4.1):
+Topology RabbitMQ cho hai consumer đầu viết bằng Spring AMQP (Spring Boot 4.2 / Spring AMQP 4.2):
 
 ```java
 @Configuration
@@ -240,3 +240,8 @@ Ngoài bảng: ActiveMQ Artemis cùng họ "smart broker" (broker đa giao thứ
 - Redis — Streams; Persistence: https://redis.io/docs/latest/develop/data-types/streams/ ; https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/
 - AWS — What is Amazon SQS: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/welcome.html
 - Apache ActiveMQ Artemis: https://artemis.apache.org/components/artemis/
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ — Release information: https://www.rabbitmq.com/release-information
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md

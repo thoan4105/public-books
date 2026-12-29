@@ -2,7 +2,7 @@
 title: Ba loại queue — classic, quorum, stream
 chapter: 3
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 3. Ba loại queue — classic, quorum, stream
@@ -17,6 +17,13 @@ updated: 2026-10-09
 > - Quorum queue dùng Raft thế nào, khi nào publisher nhận confirm, và chi phí của an toàn là gì?
 > - Stream lưu và giao message ra sao, khác queue ở điểm nào?
 > - Argument, policy và operator policy tương tác thế nào?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2 ngày 2026-12-29. Ba thay đổi hay làm tài liệu cũ sai:
+
+    - **4.0**: delivery limit mặc định 20; bỏ mirrored queue.
+    - **4.3**: `basic.nack` không còn tính vào delivery limit; bỏ hẳn CQv1.
+    - **4.4**: quorum queue hỗ trợ hẹn giờ giao message, không cần plugin.
 
 ## 3.1 Khái niệm & bài toán gốc
 
@@ -36,11 +43,11 @@ Có hai cách cấu hình hành vi: argument (`x-...`, cố định lúc khai b�
 
 ### 3.2.2 Classic queue (v2)
 
-Classic queue lưu trên một node. RabbitMQ 4.0 bỏ phiên bản lưu trữ v1, nên chỉ còn CQv2 (CQv2 xuất hiện từ 3.10). CQv2 có hai chỗ lưu: message nhỏ hơn 4096 byte (tính cả header) được lưu ngay trong store của queue; message lớn hơn đi vào message store dùng chung của vhost, nơi một message được lưu một lần và các queue giữ tham chiếu. Chế độ `x-queue-mode=lazy` bị bỏ qua từ 3.12, vì từ đó classic queue đã tự động hoạt động theo kiểu đẩy ra đĩa sớm.
+Classic queue lưu trên một node. CQv2 xuất hiện từ 3.10; bản lưu trữ v1 bị xoá hẳn ở 4.3, nên giờ chỉ còn CQv2. CQv2 có hai chỗ lưu: message nhỏ hơn 4096 byte (tính cả header) được lưu ngay trong store của queue; message lớn hơn đi vào message store dùng chung của vhost, nơi một message được lưu một lần và các queue giữ tham chiếu. Chế độ `x-queue-mode=lazy` bị bỏ qua từ 3.12, vì từ đó classic queue đã tự động đẩy ra đĩa sớm. Từ 4.3, khai báo queue kèm `x-queue-mode` hoặc `x-queue-version=1` sẽ **thất bại**, nên hãy xoá các argument này khỏi code trước khi nâng cấp.
 
 Hệ quả của việc không nhân bản: classic queue durable mất *khả dụng* khi node của nó chết, và mất *dữ liệu* nếu đĩa node đó mất. Đổi lại, nó rẻ nhất: không có vòng đồng thuận, latency ghi thấp, hỗ trợ đủ tính năng cũ (exclusive, non-durable, priority 255 mức).
 
-### 3.2.3 Quorum queue
+### 3.2.3 Quorum queue {#323}
 
 Mỗi quorum queue là một nhóm Raft riêng: một **leader** nhận mọi thao tác, các **follower** sao chép log. Mặc định nhóm có 3 thành viên (`x-quorum-initial-group-size`), mỗi thành viên trên một node khác nhau. Một thao tác (enqueue, ack…) được commit khi **đa số** thành viên đã ghi vào log. Với 3 replica, quorum queue chịu được mất 1 node; với 5 replica, chịu được mất 2.
 
@@ -62,7 +69,7 @@ sequenceDiagram
   F2-->>L: ok (muộn hơn, không chặn)
 ```
 
-Lưu trữ gồm một WAL (write-ahead log) dùng chung cho mọi quorum queue trên node, sau đó được xả ra segment file riêng cho từng queue. Theo docs, WAL mặc định giới hạn 512 MiB và segment 64 MB. Docs 4.x nói quorum queue **không** giữ message trong bộ nhớ như kiểu cũ: message nằm trên log đĩa và được đọc lại khi giao.
+Lưu trữ gồm một WAL (write-ahead log) dùng chung cho mọi quorum queue trên node, sau đó được xả ra segment file riêng cho từng queue. Theo docs, WAL mặc định giới hạn 512 MiB và segment 64 MB. Docs 4.x nói quorum queue **không** giữ message trong bộ nhớ như kiểu cũ: message nằm trên log đĩa và được đọc lại khi giao. Phần metadata thì vẫn ở RAM: ít nhất 32 byte mỗi message, tức khoảng 1 MB cho 30.000 message. Docs không khuyến nghị quorum queue cho backlog rất dài (từ khoảng 5 triệu message trở lên); trường hợp đó nên dùng stream.
 
 Ba hệ quả đáng nhớ:
 
@@ -70,11 +77,23 @@ Ba hệ quả đáng nhớ:
 2. **Latency ghi = latency của replica chậm thứ hai** trong nhóm ba, vì commit cần đa số. Mạng giữa các node càng xa, latency càng cao. Đây là lý do cluster nên nằm trong một mạng LAN ([chương 8](./08-clustering-ha.md)).
 3. **Thêm replica không tăng throughput.** Leader vẫn xử lý mọi thao tác, follower chỉ sao chép, nên replica nhiều hơn nghĩa là nhiều việc sao chép hơn. Docs cho biết hiệu năng giảm khi vượt 5 replica và không khuyến khích đặt quorum queue trên hơn 7 node.
 
-**Poison message và delivery limit.** Một message làm consumer crash sẽ bị giao lại mãi, gọi là [poison message](./appendix-a-glossary.md#poison-message). Quorum queue đếm số lần giao qua header `x-delivery-count` (có từ 3.8). Từ 4.0, [delivery limit](./appendix-a-glossary.md#delivery-limit) mặc định là **20** (trước đó không giới hạn): vượt ngưỡng, message bị dead-letter (nếu có DLX) hoặc bỏ. RabbitMQ 4.3 đổi ngữ nghĩa: chỉ những lần giao được coi là *thất bại* mới tăng delivery count. Theo docs quorum queue 4.3: `basic.reject` tăng, client crash hoặc mất kết nối tăng, nhưng `basic.nack` (kể cả kèm requeue) không tăng. Header mới `x-acquired-count` đếm mọi lần message được giao. Hệ quả ngược cần chú ý: trên 4.3, consumer trả message bằng `basic.nack` + requeue có thể không bao giờ chạm delivery limit, nên limit không còn chặn được poison message theo cách đó; hãy kiểm tra client/framework của bạn trả lỗi bằng nack hay reject. Muốn có giới hạn, hãy reject *không* requeue để message đi vào DLX ([dead letter exchange](./appendix-a-glossary.md#dead-letter-exchange), chương 6), hoặc tự đếm theo `x-acquired-count` ở consumer. Chi tiết loại sự kiện nào được tính là thất bại: xem docs quorum queue của 4.3.
+**Poison message và delivery limit.** Một message làm consumer crash sẽ bị giao lại mãi, gọi là [poison message](./appendix-a-glossary.md#poison-message). Quorum queue đếm số lần giao qua header `x-delivery-count` (có từ 3.8). Từ 4.0, [delivery limit](./appendix-a-glossary.md#delivery-limit) mặc định là **20** (trước đó không giới hạn): vượt ngưỡng, message bị dead-letter (nếu có DLX) hoặc bỏ. RabbitMQ 4.3 đổi ngữ nghĩa: chỉ những lần giao được coi là *thất bại* mới tăng delivery count. Theo docs quorum queue 4.3: `basic.reject` tăng, client crash hoặc mất kết nối tăng, nhưng `basic.nack` (kể cả kèm requeue) không tăng. Header mới `x-acquired-count` đếm mọi lần message được giao. Hệ quả ngược cần chú ý: trên 4.3, consumer trả message bằng `basic.nack` + requeue có thể không bao giờ chạm delivery limit, nên limit không còn chặn được poison message theo cách đó; hãy kiểm tra client/framework của bạn trả lỗi bằng nack hay reject. Muốn có giới hạn, dùng `basic.reject` từng message, hoặc reject *không* requeue để message đi thẳng vào DLX ([dead letter exchange](./appendix-a-glossary.md#dead-letter-exchange), chương 6).
+
+| Chuyện xảy ra với message (4.3+) | Tính vào delivery limit? |
+|---|---|
+| `basic.reject` + requeue | Có |
+| Client crash, mất kết nối | Có |
+| AMQP 1.0 `rejected`, hoặc `modified` với `delivery-failed=true` | Có |
+| `basic.nack` + requeue | **Không** |
+| Hết consumer timeout | **Không** |
+| Node chứa consumer bị tách do chia cắt mạng | **Không** |
+| AMQP 1.0 `released` | **Không** |
+
+Dòng hết timeout đáng chú ý: một job luôn chạy quá giờ sẽ được giao lại mãi, delivery limit không chặn. Với Spring AMQP, câu trả lời nack hay reject phụ thuộc phiên bản: xem [chương 4](./04-delivery-guarantees.md#423). [Lab 2](./16-lab.md#lab-2) cho thấy khác biệt.
 
 **Priority.** Quorum queue hỗ trợ priority từ 4.0, với hai mức (0–4 là thường, lớn hơn 4 là cao). RabbitMQ 4.3 đổi thành **32 mức strict** (0–31), luôn bật, mặc định 4, bỏ qua `x-max-priority`. Chi tiết và rủi ro starvation ở [chương 10](./10-usecase-task-queue.md).
 
-**Những gì quorum queue không hỗ trợ** (docs 4.x): queue non-durable, exclusive queue, global QoS (prefetch theo channel), queue tên do server sinh, exclusive consumer (thay bằng [single active consumer](./appendix-a-glossary.md#single-active-consumer)). Quorum queue cũng không được thiết kế cho queue tạo/xoá liên tục với vòng đời ngắn: mỗi lần tạo là khởi tạo một nhóm Raft trên nhiều node và ghi metadata qua Khepri, đắt hơn nhiều so với một process classic.
+**Những gì quorum queue không hỗ trợ** (docs 4.x): queue non-durable, exclusive queue, global QoS (prefetch theo channel), queue tên do server sinh, exclusive consumer (thay bằng [single active consumer](./appendix-a-glossary.md#single-active-consumer)), và overflow `reject-publish-dlx`. Quorum queue cũng không được thiết kế cho queue tạo/xoá liên tục với vòng đời ngắn: mỗi lần tạo là khởi tạo một nhóm Raft trên nhiều node và ghi metadata qua Khepri, đắt hơn nhiều so với một process classic.
 
 ### 3.2.4 Stream
 
@@ -159,7 +178,7 @@ Lý do thiết kế:
 ## 3.5 Best practices
 
 - **Khai báo `x-queue-type` tường minh cho mọi queue.** Vì sao: mặc định của cluster có thể khác nhau (ví dụ Amazon MQ mặc định quorum trên 4.x), và khai báo lại một queue với loại khác gây lỗi `inequivalent arg`. Khi không áp dụng: không có, vì khai báo tường minh không tốn gì, còn bỏ trống thì loại queue phụ thuộc cấu hình của cluster đích.
-- **Đặt TTL, DLX, length limit, delivery limit bằng policy, không bằng argument.** Vì sao: argument cố định suốt vòng đời queue và thắng policy khi cùng key, nên đặt bằng argument là tự khoá; policy đổi được lúc chạy. Khi không áp dụng: thuộc tính là một phần của hợp đồng mà ứng dụng phụ thuộc vào, ví dụ `x-single-active-consumer`.
+- **Đặt TTL, DLX, length limit, delivery limit bằng policy, không bằng argument.** Riêng `delivery-limit`: trước đây đổi policy không có tác dụng với quorum queue đã tồn tại; release note 4.3.0 và 4.4.0 đều ghi thay đổi này, và mình đã kiểm tra nó có tác dụng trên 4.4.2. Vì sao: argument cố định suốt vòng đời queue và thắng policy khi cùng key, nên đặt bằng argument là tự khoá; policy đổi được lúc chạy. Khi không áp dụng: thuộc tính là một phần của hợp đồng mà ứng dụng phụ thuộc vào, ví dụ `x-single-active-consumer`.
 - **Đặt delivery limit có chủ đích cho quorum queue.** Vì sao: mặc định 20 có thể quá cao (poison message quay vòng lâu) hoặc quá thấp với job hay lỗi tạm thời; lên 4.3 ngữ nghĩa đếm đổi. Khi không áp dụng: queue có retry topology riêng ở phía client ([chương 6](./06-failure-handling-dlx.md)).
 - **Không dùng quorum queue cho queue vòng đời ngắn tạo/xoá liên tục.** Vì sao: mỗi quorum queue là một nhóm Raft phải được tạo và phân bổ trên nhiều node; docs nói rõ nó không thiết kế cho churn. Khi không áp dụng: queue tạo động nhưng sống lâu (ví dụ mỗi tenant một queue tồn tại nhiều tháng).
 
@@ -169,6 +188,31 @@ Lý do thiết kế:
 - **Triệu chứng**: một số message bị bỏ hoặc vào DLQ dù consumer không báo lỗi gì đặc biệt. **Nguyên nhân**: chạm delivery limit mặc định 20 trên quorum queue ở 4.0–4.2, nơi mỗi lần requeue đều bị đếm; ví dụ consumer nack-requeue khi tạm quá tải. **Phát hiện**: header `x-delivery-count` cao; message trong DLQ có `x-death` reason `delivery_limit`. **Khắc phục**: không dùng requeue làm cơ chế backpressure; đặt delivery limit có chủ đích; xem xét nâng lên 4.3.
 - **Triệu chứng**: latency publish p99 của quorum queue cao bất thường. **Nguyên nhân**: một replica nằm trên node có đĩa chậm hoặc mạng xa; commit chờ đa số. **Phát hiện**: so sánh `rabbitmq_raft_commit_index` và `rabbitmq_raft_last_written_index` giữa các node; latency đĩa. **Khắc phục**: đặt node trên cùng LAN, đĩa SSD; kiểm tra phân bố leader.
 - **Triệu chứng**: đĩa node đầy dần dù đã đặt retention cho stream. **Nguyên nhân**: retention xoá theo segment; segment lớn với tốc độ ghi thấp nghĩa là segment cũ chưa "đầy" và chưa bị xoá. **Phát hiện**: dung lượng thư mục stream so với kích thước retention mong đợi. **Khắc phục**: giảm `x-stream-max-segment-size-bytes` cho stream ghi chậm.
+
+### Case production: quorum queue trên ổ đĩa chậm {#case-disk}
+
+!!! note "Đây là benchmark của nhóm phát triển, không phải sự cố"
+    Mình chưa tìm được postmortem công khai nào đủ chi tiết về quorum queue và ổ đĩa. Số liệu dưới đây do nhóm RabbitMQ đo năm 2020.
+
+**Bối cảnh.** Cụm 3 node, máy 16 vCPU, message 1 KB. Họ so ổ SSD với HDD, và so việc dồn hay tách ổ cho WAL.
+
+**Triệu chứng.** Một quorum queue, producer gửi hết tốc độ. Phần tải nền là classic queue dạng lazy:
+
+| Tải nền | SSD | 1 HDD | 2 HDD (tách WAL) | 3 HDD |
+|---|---|---|---|---|
+| Không có | ~19.000 msg/s | ~13.000 | ~17.000 | ~17.000 |
+| 400 msg/s | ~20.000 | ~6.000 | giảm nhẹ | giảm nhẹ |
+| 2.000 msg/s | không đổi | **~300** | ~1.700 | ~2.300 |
+
+Chỉ 2.000 message nhỏ mỗi giây ở queue *khác* đã kéo quorum queue từ 13.000 xuống 300.
+
+**Cơ chế.** Mọi quorum queue trên một node dùng chung một WAL, và mỗi lần commit phải chờ `fsync`. HDD ghi tuần tự rất tốt, nên khi đứng một mình nó không tệ. Khi có tải khác, đầu đọc phải nhảy qua lại, `fsync` chậm đi, và mọi quorum queue trên node cùng chậm theo.
+
+**Cách xử lý.** Nhóm phát triển khuyên dùng SSD. Tách WAL sang ổ riêng giúp được khi tải nhẹ, không cứu được khi tải vừa.
+
+**Áp vào hệ thống của bạn.** Đo độ trễ `fsync` của ổ thật trước khi đo RabbitMQ: chương trình `Fsync.java` ở [lab Base OS](../base-os/08-lab-chay-duoc.md) làm được việc này. Trên cloud, xem cả giới hạn IOPS và burst của ổ, vì ổ dùng hết burst sẽ chậm đột ngột như HDD.
+
+**Giới hạn.** Bài đo trên bản 3.8 với Mnesia và lazy queue, cả hai nay không còn. Hãy lấy *hình dạng* (tải khác trên cùng ổ kéo sập quorum queue), đừng lấy con số.
 
 ## 3.7 Câu hỏi Senior/Architect
 
@@ -192,3 +236,10 @@ Lý do thiết kế:
 - RabbitMQ 3.9 streams release discussion #3228: https://github.com/rabbitmq/rabbitmq-server/discussions/3228
 - RabbitMQ docs — Policies: https://www.rabbitmq.com/docs/policies
 - RabbitMQ docs — Memory use: https://www.rabbitmq.com/docs/memory-use
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ docs — Quorum Queues (4.4): https://www.rabbitmq.com/docs/quorum-queues
+- RabbitMQ — Release notes 4.3.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.3.0.md
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md
+- RabbitMQ blog — Quorum queues and why disks matter (2020-04-21): https://www.rabbitmq.com/blog/2020/04/21/quorum-queues-and-why-disks-matter

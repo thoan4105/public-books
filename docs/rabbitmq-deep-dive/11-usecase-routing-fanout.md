@@ -2,7 +2,7 @@
 title: Use case — định tuyến linh hoạt, fan-out có chọn lọc, multi-tenant
 chapter: 11
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 11. Use case — định tuyến linh hoạt, fan-out có chọn lọc, multi-tenant
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - Thiết kế routing key thế nào để còn dùng được sau hai năm?
 > - Mỗi bản fan-out được lưu bao nhiêu lần?
 > - Tách tenant bằng vhost, bằng queue hay bằng routing key?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2 ngày 2026-12-29. Từ 4.3, định tuyến topic exchange có nhiều binding nhanh hơn đáng kể; từ 4.4, mỗi binding key có tối đa hai dấu `#`.
 
 ## 11.1 Khái niệm & bài toán gốc
 
@@ -41,7 +44,7 @@ Giới hạn quan trọng: **RabbitMQ chỉ lọc theo metadata**, tức routing
 
 Một giới hạn nữa: cả topic lẫn headers exchange đều không có phép phủ định (NOT). Yêu cầu "Email nhận mọi sự kiện *trừ* sự kiện nội bộ" ở 11.1 không biểu diễn được trực tiếp; producer phải phát một chiều dương, ví dụ header `visibility=public`, để Email bind `x-match=all, visibility=public`. Nếu không thì Email phải lọc ở consumer.
 
-Về chi phí định tuyến: mình không tìm được mô tả cấu trúc dữ liệu hay số đo hiệu năng chính thức của topic exchange với số binding rất lớn, nên không đưa ra con số nào. Nếu topology của bạn có hàng chục nghìn binding với wildcard dày đặc, hãy đo trên tải thật.
+Về chi phí định tuyến: mình không tìm được mô tả cấu trúc dữ liệu hay số đo hiệu năng chính thức của topic exchange với số binding rất lớn, nên không đưa ra con số nào. Release note 4.3.0 cho biết cấu trúc bên trong đã đổi sang trie để topic exchange nhiều binding nhanh hơn đáng kể, nhưng cũng không kèm số đo. Nếu topology của bạn có hàng chục nghìn binding với wildcard dày đặc, hãy đo trên tải thật.
 
 ### 11.2.2 Mỗi bản fan-out tốn bao nhiêu
 
@@ -147,6 +150,9 @@ Lý do thiết kế:
 - **Triệu chứng**: một tenant gây backlog lớn và mọi tenant khác bị chặn publish. **Nguyên nhân**: tenant dùng chung cluster; queue của tenant đó làm node chạm disk alarm. **Phát hiện**: alarm; queue lớn nhất thuộc tenant nào. **Khắc phục**: length limit + `reject-publish` cho queue của từng tenant; tenant lớn tách cluster.
 - **Triệu chứng**: binding headers không khớp dù header "đúng". **Nguyên nhân**: header bắt đầu bằng `x-` bị bỏ qua với `x-match=all`/`any`. **Phát hiện**: thử với `all-with-x`/`any-with-x`. **Khắc phục**: đổi tên header hoặc dùng biến thể `-with-x`.
 
+!!! note "Chưa có case công khai"
+    Mình chưa tìm được postmortem công khai đủ chi tiết về fan-out hoặc multi-tenant trên RabbitMQ. Muốn thấy tận mắt message biến mất vì routing key sai một chữ, chạy [lab 6](./16-lab.md#lab-6).
+
 ## 11.7 Câu hỏi Senior/Architect
 
 1. So sánh chi phí thêm subscriber thứ 20 trên RabbitMQ, Kafka và SNS+SQS. *Ý chính*: binding; consumer group đọc toàn bộ hoặc topic mới; subscription + policy, giới hạn số policy.
@@ -169,3 +175,8 @@ Lý do thiết kế:
 - NATS — JetStream: https://docs.nats.io/nats-concepts/jetstream
 - Apache Pulsar — Messaging concepts: https://pulsar.apache.org/docs/next/concepts-messaging/
 - Confluent docs — KRaft overview (2 triệu partition mỗi cluster): https://docs.confluent.io/platform/current/kafka-metadata/kraft.html
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ — Release notes 4.3.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.3.0.md
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md

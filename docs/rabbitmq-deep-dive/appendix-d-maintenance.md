@@ -1,7 +1,7 @@
 ---
 title: Phụ lục D — Ghi chú bảo trì
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # D. Ghi chú bảo trì
@@ -13,9 +13,10 @@ Phụ lục này trả lời câu hỏi mà người bảo trì nào cũng sẽ 
 | Nội dung | Ở đâu | Vì sao dễ lỗi thời | Kiểm tra lại khi |
 |---|---|---|---|
 | Kafka share group: DLQ (KIP-1191), client ngoài Java | 1, 10 (10.2.6, 10.4), 12, 15 | DLQ có từ Kafka 4.4 (10/2026), đã cập nhật ngày 2026-12-28; librdkafka share consumer: preview tính tới 2.15 | librdkafka GA share consumer |
-| Delay native cho quorum queue | 6 (6.2.5), 10 (10.2.4) | README plugin cũ nói dự kiến ở 4.4+ | RabbitMQ 4.4 phát hành |
+| Hẹn giờ giao của quorum queue | 6 (6.2.5, 6.4), 10 (10.2.4) | Mới có ở 4.4, đã cập nhật 2026-12-29 | Mỗi bản minor |
 | Ngữ nghĩa delivery count (nack vs reject), delayed retry | 3, 4, 5, 6 | Mới đổi ở 4.3 | Mỗi bản minor |
-| Hành vi consumer timeout trên AMQP 0-9-1 | 5 (5.2.5) | Hai nguồn chính thức đang mâu thuẫn | Khi docs "Consumers" được cập nhật cho 4.3+ |
+| Hành vi consumer timeout trên AMQP 0-9-1 | 5 (5.2.5) | Đã đổi ở 3.8.15, 3.8.17 và 4.3; docs 4.4 đã thống nhất, lab 1 xác nhận trên 4.4.2 | Mỗi bản minor |
+| Tên lệnh health check, metric alarm | 7, 8, 9, phụ lục C | `check_local_alarms` thành lệnh rỗng mà không báo lỗi | Mỗi lần nâng phiên bản |
 | Mặc định cấu hình (watermark, disk limit, max message size, prefetch Spring) | 5, 7, phụ lục C | Đổi giữa các bản minor | Mỗi lần nâng phiên bản |
 | Đường nâng cấp, Khepri/Mnesia | 8 (8.2.1, 8.2.7) | Bảng đường nâng cấp đổi mỗi series | Mỗi series mới |
 | MQTT: shared subscription, QoS 2 | 13 | Có thể được bổ sung | Mỗi bản minor |
@@ -34,12 +35,13 @@ Phụ lục này trả lời câu hỏi mà người bảo trì nào cũng sẽ 
 | Số byte bộ nhớ mỗi connection/queue | Không nêu số; khuyên tự đo (chương 7) |
 | Hành vi partition handling ở 4.0–4.2 khi đã bật Khepri | Khuyên đối chiếu docs đúng phiên bản (chương 8) |
 | Phiên bản ra mắt continuous membership reconciliation | Không nêu (chương 8) |
-| Metric trạng thái alarm (`rabbitmq_alarms_*`) | Không nêu tên; dùng cách thay thế (chương 9) |
 | Hành vi subscribe QoS 2 với client MQTT 5 | Rào đón (chương 13) |
 | Mosquitto không có clustering native | Gắn nhãn nguồn từ đối thủ (chương 13) |
-| Boot 4.1 tự cấu hình `AsyncRabbitTemplate` | Ví dụ tự khai báo bean (chương 12) |
+| Boot tự cấu hình `AsyncRabbitTemplate` | Ví dụ tự khai báo bean (chương 12) |
 | Broker 4.x bỏ qua header `x-` do client đặt | Chỉ dùng làm lý do đặt tên header, có rào đón (chương 6) |
-| Spring AMQP container trả lỗi bằng `basic.nack` hay `basic.reject` | Khuyên kiểm tra client (chương 4, 6) |
+| `x-member-placement-tag` trên cluster nhiều vùng | Ghi rõ chưa chạy thử (chương 8) |
+| Backoff bằng publish lại kèm giờ giao, dưới tải | Ghi rõ là suy luận (chương 6) |
+| Mẫu bảng job PostgreSQL | Ghi rõ chưa chạy (chương 15) |
 
 ## D.3 Chủ đề cố ý loại khỏi phạm vi
 
@@ -57,5 +59,5 @@ Phụ lục này trả lời câu hỏi mà người bảo trì nào cũng sẽ 
 
 1. Đọc `.techdoc/plan.md` (ranh giới chương, phán quyết scope) và `.techdoc/glossary.md` trước khi sửa.
 2. Claim mới có số liệu, phiên bản hay tên key phải vào `.techdoc/claims.md` kèm nguồn.
-3. Chạy `python .claude/scripts/check_consistency.py docs/rabbitmq-deep-dive --strict` trước khi phát hành.
-4. Sinh lại phụ lục A từ glossary và README từ `state.json`, không sửa tay.
+3. Chạy `mkdocs build --strict` rồi `.claude/scripts/scan_render.py`; nếu đổi phiên bản, chạy lại [lab chương 16](./16-lab.md).
+4. README và phụ lục A sửa tay từ bản 1.1; đừng sinh lại từ `state.json`, sẽ mất phần thêm sau.

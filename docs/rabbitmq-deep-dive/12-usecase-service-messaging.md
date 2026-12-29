@@ -2,7 +2,7 @@
 title: Use case — giao tiếp giữa service — command, request-reply, orchestration
 chapter: 12
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 12. Use case — giao tiếp giữa service — command, request-reply, orchestration
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - Request-reply qua RabbitMQ hoạt động thế nào, giới hạn của direct reply-to là gì?
 > - Khi nào RPC qua broker tốt hơn HTTP/gRPC, khi nào tệ hơn?
 > - Kiến trúc lai RabbitMQ (command) + Kafka (event) trông ra sao?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2, Kafka 4.4.0 và Spring AMQP 4.2 ngày 2026-12-29.
 
 ## 12.1 Khái niệm & bài toán gốc
 
@@ -165,7 +168,7 @@ Lý do thiết kế:
 | NATS request-reply | Inbox subject, có sẵn trong giao thức | RPC nhẹ, độ trễ thấp, nhiều ngôn ngữ | Không có load leveling bền nếu không dùng JetStream | Thấp |
 | Event qua log (Kafka / RabbitMQ stream) | Ghi một lần, nhiều nhóm đọc theo offset | Event nhiều bên đọc, cần đọc lại | Command cần đúng một bên xử lý, retry từng message | Theo công nghệ |
 
-**Khuyến nghị.** Phân loại từng message. **Command → RabbitMQ queue** (một chiều nếu được, request-reply khi bên gửi cần kết quả mà vẫn muốn load leveling). **Event → log** (Kafka nếu đã có, hoặc cần giữ event lâu, cần compaction hay tiered storage (chương 14); RabbitMQ stream nếu muốn một broker). **Query → HTTP/gRPC** trừ khi có lý do cụ thể về đỉnh tải. Kiến trúc lai RabbitMQ + Kafka là hợp lý khi cả hai loại đều nhiều. Mình chỉ gom về một broker khi đội vận hành nhỏ, và khi đó chọn broker phủ được loại message chiếm đa số. Cái giá cụ thể: gom về RabbitMQ thì event mất compaction và tiered storage (stream bị giới hạn bởi đĩa cục bộ); gom về Kafka thì phải tự dựng retry, DLQ và correlation cho command, vì share group tới Kafka 4.3 vẫn chưa có DLQ.
+**Khuyến nghị.** Phân loại từng message. **Command → RabbitMQ queue** (một chiều nếu được, request-reply khi bên gửi cần kết quả mà vẫn muốn load leveling). **Event → log** (Kafka nếu đã có, hoặc cần giữ event lâu, cần compaction hay tiered storage (chương 14); RabbitMQ stream nếu muốn một broker). **Query → HTTP/gRPC** trừ khi có lý do cụ thể về đỉnh tải. Kiến trúc lai RabbitMQ + Kafka là hợp lý khi cả hai loại đều nhiều. Mình chỉ gom về một broker khi đội vận hành nhỏ, và khi đó chọn broker phủ được loại message chiếm đa số. Cái giá cụ thể: gom về RabbitMQ thì event mất compaction và tiered storage (stream bị giới hạn bởi đĩa cục bộ); gom về Kafka thì phải tự dựng retry, DLQ và correlation cho command, vì share group chỉ có DLQ từ Kafka 4.4 và phải tự bật ([chi tiết](../kafka/14-share-groups.md)).
 
 ## 12.5 Best practices
 
@@ -181,6 +184,9 @@ Lý do thiết kế:
 - **Triệu chứng**: một phần reply không bao giờ tới requester. **Nguyên nhân**: requester dùng direct reply-to nhưng consume và publish trên hai channel khác nhau, hoặc requester reconnect giữa chừng. **Phát hiện**: lỗi channel về reply-to; reply bị broker bỏ. **Khắc phục**: dùng template của framework; chấp nhận rằng reply không chịu lỗi và thiết kế retry ở requester.
 - **Triệu chứng**: ghế bị giữ hai lần cho cùng một yêu cầu. **Nguyên nhân**: requester timeout và thử lại command không idempotent. **Phát hiện**: đối soát theo khoá nghiệp vụ. **Khắc phục**: idempotency key cho command.
 - **Triệu chứng**: service mới cần lịch sử sự kiện nhưng mọi sự kiện đã đi qua queue command. **Nguyên nhân**: dùng queue cho event cần đọc lại. **Phát hiện**: lúc thiết kế service mới. **Khắc phục**: thêm stream hoặc Kafka cho event; giữ queue cho command.
+
+!!! note "Chưa có case công khai"
+    Mình chưa tìm được postmortem công khai đủ chi tiết về request-reply qua RabbitMQ. Các lỗi ở trên suy ra từ cơ chế và tài liệu.
 
 ## 12.7 Câu hỏi Senior/Architect
 
@@ -199,3 +205,8 @@ Lý do thiết kế:
 - Spring AMQP reference — Request/Reply Messaging: https://docs.spring.io/spring-amqp/reference/amqp/request-reply.html
 - Chris Richardson — Pattern: Transactional outbox: https://microservices.io/patterns/data/transactional-outbox.html
 - NATS — JetStream: https://docs.nats.io/nats-concepts/jetstream
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md
+- Spring AMQP — What's New 4.2: https://docs.spring.io/spring-amqp/reference/whats-new.html

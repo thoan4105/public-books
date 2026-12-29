@@ -176,6 +176,8 @@ nav:
         - "13. Use case: IoT, đa giao thức": rabbitmq-deep-dive/13-usecase-iot-multiprotocol.md
         - "14. Use case: thứ tự, Streams": rabbitmq-deep-dive/14-usecase-ordering-streams.md
         - "15. Khi nào KHÔNG dùng RabbitMQ": rabbitmq-deep-dive/15-decision-matrix.md
+      - "Phần IV: Thực hành":
+        - "16. Lab": rabbitmq-deep-dive/16-lab.md
       - "Phụ lục":
         - "A. Thuật ngữ": rabbitmq-deep-dive/appendix-a-glossary.md
         - "B. Nguồn tham khảo": rabbitmq-deep-dive/appendix-b-references.md

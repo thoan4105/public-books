@@ -2,7 +2,7 @@
 title: Flow control & giới hạn tài nguyên
 chapter: 7
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 7. Flow control & giới hạn tài nguyên
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - Vì sao một node đầy đĩa có thể chặn publisher trên mọi node?
 > - Connection, channel, queue tốn tài nguyên ra sao, và message lớn gây hại thế nào?
 > - Publisher nên phản ứng thế nào khi bị chặn?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2 ngày 2026-12-29. Mặc định: memory watermark 0.6, disk limit 50 MB, `max_message_size` 16 MiB. Tài liệu ghi watermark 0.4 là của các bản cũ.
 
 ## 7.1 Khái niệm & bài toán gốc
 
@@ -70,7 +73,7 @@ Alarm là cơ chế tự vệ cuối cùng và chặn *toàn cluster*. Một cô
 
 Lưu ý: length limit chỉ đếm message *ready*. Message đã giao nhưng chưa ack (tối đa prefetch × số consumer) nằm ngoài giới hạn, nên phải cộng phần này khi tính dung lượng.
 
-Các lựa chọn còn lại: `reject-publish-dlx` giống `reject-publish` nhưng message bị từ chối được dead-letter (chương 6); `drop-head` bỏ message cũ nhất (chỉ hợp với dữ liệu mà bản mới làm bản cũ vô nghĩa, như vị trí GPS mới nhất), và không giới hạn (để alarm xử lý, kéo cả cluster xuống).
+Các lựa chọn còn lại: `reject-publish-dlx` giống `reject-publish` nhưng message bị từ chối được dead-letter (chương 6; chỉ classic queue hỗ trợ); `drop-head` bỏ message cũ nhất (chỉ hợp với dữ liệu mà bản mới làm bản cũ vô nghĩa, như vị trí GPS mới nhất), và không giới hạn (để alarm xử lý, kéo cả cluster xuống).
 
 ## 7.3 Ví dụ thực tế
 
@@ -135,7 +138,7 @@ Lý do thiết kế:
 - **Publisher click chấp nhận bỏ mẫu** khi bị nack kéo dài: dữ liệu click dùng cho thống kê, mất một phần trong đỉnh tải chấp nhận được. Quyết định này phải ghi rõ trong thiết kế.
 - **Connection riêng cho mỗi luồng**: flow control chặn theo connection; trộn hai luồng trên một connection nghĩa là click chậm kéo đơn hàng chậm. Tách connection *không* bảo vệ khỏi alarm, vì alarm chặn mọi connection publish.
 
-Cũng cần tự hỏi: nếu click là luồng log thuần tuý, cần replay, tốc độ cao, thì có nên nằm trên RabbitMQ không? Một stream ([chương 3](./03-queue-types.md)) hoặc Kafka ([chương 15](./15-decision-matrix.md)) hợp hơn với backlog lớn kéo dài.
+Cũng cần tự hỏi: click có nên nằm trên quorum queue không? Docs không khuyến nghị quorum queue cho backlog từ khoảng 5 triệu message, mà đỉnh ở đây đã là 10,8 triệu. Riêng metadata của chừng đó message cần khoảng 350 MB RAM trên mỗi replica (32 byte mỗi message, tính tối thiểu). Ví dụ giữ quorum queue để minh hoạ length limit; hệ thống thật nên cân nhắc một stream ([chương 3](./03-queue-types.md)) hoặc Kafka ([chương 15](./15-decision-matrix.md)).
 
 ## 7.4 Trade-off & so sánh
 
@@ -144,7 +147,7 @@ Cũng cần tự hỏi: nếu click là luồng log thuần tuý, cần replay, 
 | Credit flow (tự động) | Một connection | Nút cổ chai ngắn hạn; không cần cấu hình | Không phân biệt luồng trên cùng connection; không báo lỗi rõ | Không |
 | Memory/disk alarm | Toàn cluster | Lưới an toàn cuối cùng, bảo vệ node khỏi chết | Một luồng xấu chặn mọi publisher | Phải đặt ngưỡng đúng |
 | Length limit + `reject-publish` | Một queue | Cô lập luồng gây tải; publisher nhận tín hiệu rõ | Publisher phải xử lý nack; cần confirm | Trung bình |
-| Length limit + `reject-publish-dlx` | Một queue | Như `reject-publish` nhưng muốn giữ lại message bị từ chối để xử lý sau | Publisher vẫn phải xử lý nack; DLQ có thể phình | Trung bình |
+| Length limit + `reject-publish-dlx` | Một classic queue (quorum không hỗ trợ) | Như `reject-publish` nhưng muốn giữ lại message bị từ chối để xử lý sau | Publisher vẫn phải xử lý nack; DLQ có thể phình | Trung bình |
 | Length limit + `drop-head` | Một queue | Dữ liệu mà bản mới thay bản cũ | Mất dữ liệu cũ âm thầm (trừ khi có DLX) | Thấp |
 | Không giới hạn queue | — | Backlog được bảo đảm là nhỏ | Mọi kịch bản consumer chậm kéo dài | Rủi ro cao |
 | Claim-check cho payload lớn | Từng message | Payload khoảng 100 KB trở lên (ngưỡng kinh nghiệm, hãy đo) | Thêm một hệ thống (object storage), thêm độ trễ | Trung bình |
@@ -161,10 +164,13 @@ Cũng cần tự hỏi: nếu click là luồng log thuần tuý, cần replay, 
 
 ## 7.6 Lỗi thường gặp trong production
 
-- **Triệu chứng**: mọi service đều không publish được cùng lúc, kể cả service không liên quan; consumer vẫn chạy. **Nguyên nhân**: disk hoặc memory alarm trên một node, có hiệu lực toàn cluster. **Phát hiện**: `rabbitmq-diagnostics check_local_alarms` trên từng node; `rabbitmq_disk_space_available_bytes` so với ngưỡng; connection ở trạng thái `blocked`. **Khắc phục**: giải phóng tài nguyên trên node đó (tăng tốc consumer, xoá queue rác); về lâu dài đặt length limit cho queue gây tải.
+- **Triệu chứng**: mọi service đều không publish được cùng lúc, kể cả service không liên quan; consumer vẫn chạy. **Nguyên nhân**: disk hoặc memory alarm trên một node, có hiệu lực toàn cluster. **Phát hiện**: `rabbitmq-diagnostics check_alarms` (đừng dùng `check_local_alarms`, xem [chương 9](./09-operations.md#923)); metric `rabbitmq_alarms_memory_used_watermark` và `rabbitmq_alarms_free_disk_space_watermark`; `rabbitmq_disk_space_available_bytes` so với ngưỡng; connection ở trạng thái `blocked`. **Khắc phục**: giải phóng tài nguyên trên node đó (tăng tốc consumer, xoá queue rác); về lâu dài đặt length limit cho queue gây tải.
 - **Triệu chứng**: publisher chậm dần, không có lỗi; connection hiện `flow` liên tục. **Nguyên nhân**: một queue hoặc đĩa là nút cổ chai; credit flow đang làm đúng việc. **Phát hiện**: trạng thái connection; queue có tốc độ ghi đứng ở trần. **Khắc phục**: tìm queue nóng (chương 1: một queue = một process); chia queue; đĩa nhanh hơn.
 - **Triệu chứng**: node bị OOM-kill trong Kubernetes dù chưa thấy memory alarm. **Nguyên nhân**: watermark tương đối được tính trên lượng RAM mà RabbitMQ phát hiện, và con số này có thể là RAM của host thay vì limit của container. **Phát hiện**: sự kiện OOMKilled; so sánh limit của pod và watermark thực tế. **Khắc phục**: `vm_memory_high_watermark.absolute` nhỏ hơn rõ rệt so với limit của container.
 - **Triệu chứng**: hàng nghìn connection mở/đóng mỗi phút, CPU broker cao dù lượng message thấp. **Nguyên nhân**: connection churn từ ứng dụng mở connection cho mỗi request. **Phát hiện**: tốc độ mở/đóng connection trên management UI hoặc Prometheus. **Khắc phục**: pool connection sống lâu; với serverless, publish qua một service trung gian giữ connection sống lâu (ví dụ một HTTP endpoint nội bộ) thay vì mở connection AMQP trong mỗi lần gọi hàm.
+
+!!! note "Chưa có case công khai"
+    Mình chưa tìm được postmortem công khai đủ chi tiết về memory/disk alarm của RabbitMQ. Bạn có thể tự tạo một alarm an toàn trên máy mình: [lab 7](./16-lab.md#lab-7).
 
 ## 7.7 Câu hỏi Senior/Architect
 
@@ -188,3 +194,9 @@ Cũng cần tự hỏi: nếu click là luồng log thuần tuý, cần replay, 
 - RabbitMQ docs — Production Checklist: https://www.rabbitmq.com/docs/production-checklist
 - RabbitMQ docs — Queue Length Limit: https://www.rabbitmq.com/docs/maxlength
 - RabbitMQ docs — Channels: https://www.rabbitmq.com/docs/channels
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ docs — Quorum Queues (4.4): https://www.rabbitmq.com/docs/quorum-queues
+- RabbitMQ docs — Memory (4.4): https://www.rabbitmq.com/docs/memory
+- RabbitMQ docs — Queue Length Limit (4.4): https://www.rabbitmq.com/docs/maxlength

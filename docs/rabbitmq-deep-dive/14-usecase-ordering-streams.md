@@ -2,7 +2,7 @@
 title: Use case — thứ tự theo key, replay và RabbitMQ Streams — khi nào khỏi cần Kafka
 chapter: 14
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 14. Use case — thứ tự theo key, replay và RabbitMQ Streams — khi nào khỏi cần Kafka
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - Super stream giống và khác Kafka partition + consumer group ở đâu?
 > - Stream của RabbitMQ nhanh tới đâu theo số liệu chính thức, và điều gì quyết định con số đó?
 > - Những gì Kafka có mà RabbitMQ Streams không có?
+
+!!! info "Phiên bản"
+    Đối chiếu với RabbitMQ 4.4.2 ngày 2026-12-29. Điểm mới quan trọng: exchange `x-modulus-hash` nay có sẵn trong lõi và giữ key → queue ổn định, nên nó thay consistent hash exchange khi số queue cố định.
 
 ## 14.1 Khái niệm & bài toán gốc
 
@@ -36,7 +39,16 @@ Ghép với [single active consumer](./appendix-a-glossary.md#single-active-cons
 
 **Giới hạn mà README của plugin nói rõ: ánh xạ key → queue không ổn định.** Vòng hash nằm trong bộ nhớ và được dựng lại từ binding khi node khởi động hoặc khi binding thay đổi; vị trí tương đối của các queue trên vòng không được giữ qua lần dựng lại. "Consistent" ở đây chỉ nói về *độ đều của phân phối*, không nói về việc một key luôn vào cùng queue. Hệ quả: thêm hoặc bớt queue (scale), hoặc một lần restart, có thể chuyển một key sang queue khác trong khi message cũ của key đó còn nằm ở queue cũ. Hai consumer khác nhau xử lý cùng key song song, và thứ tự vỡ đúng lúc rescale. Kafka có cùng vấn đề khi đổi số partition, nhưng ở Kafka đó là thao tác hiếm và có chủ đích.
 
-Docs 4.3 còn mô tả exchange type `x-modulus-hash` (hash routing key modulo số queue, bỏ qua binding key) cùng mẫu N queue + SAC; trang này không nêu phiên bản ra mắt, hãy kiểm tra release notes trước khi dùng. Modulo xáo trộn gần như mọi key khi số queue đổi, nên nó không giải quyết được vấn đề rescale.
+**`x-modulus-hash`: lựa chọn đúng khi số queue cố định.** Exchange này băm routing key rồi lấy phần dư cho số queue, bỏ qua binding key. Trước đây nó nằm trong plugin sharding; nay đã vào lõi, không cần bật plugin (release note 4.3.0 và 4.4.0 đều ghi). Docs bảo đảm: chừng nào binding không đổi, cùng key luôn vào cùng queue, **kể cả sau khi node khởi động lại**. Đó chính là thứ consistent hash exchange không có.
+
+| | `x-modulus-hash` | `x-consistent-hash` |
+|---|---|---|
+| Cần bật plugin | Không | Có |
+| Khởi động lại node | Key giữ nguyên queue | Key **có thể** đổi queue |
+| Thêm hoặc bớt queue | Gần như mọi key đổi queue | Ít key đổi queue hơn |
+| Hợp với | Số queue cố định, cần thứ tự | Số queue hay đổi, không cần thứ tự chặt |
+
+Cả hai đều không cho rescale mà giữ nguyên thứ tự. Muốn đổi số queue thì phải dừng publish và chờ các queue cạn.
 
 ### 14.2.2 Stream: replay, offset, filtering, dedup
 
@@ -45,7 +57,7 @@ Stream là log nhân bản, consume không phá huỷ, đọc theo [offset](./ap
 - **Offset bắt đầu**: đầu stream, cuối stream, một offset cụ thể, hoặc một thời điểm. Qua AMQP 0-9-1 dùng argument `x-stream-offset` với các giá trị như `first`, `last`, một số, một timestamp hoặc một khoảng thời gian.
 - **Offset tracking phía server**: consumer lưu offset vào chính stream (dạng dữ liệu không phải message) để khởi động lại đúng chỗ. Chỉ có qua stream protocol. Java client mặc định tự lưu offset mỗi 10.000 message hoặc mỗi 5 giây, nên sau khi restart hay failover, một đoạn message kể từ offset đã lưu sẽ được giao lại.
 - **Deduplication phía publisher**: publisher có tên + publishing ID tăng dần, đặt tường minh trên từng message; broker nhớ ID cao nhất của mỗi publisher trên mỗi stream, bỏ bản có ID nhỏ hơn hoặc bằng nhưng vẫn confirm. Sau khi restart, publisher đọc `getLastPublishingId()` và tiếp tục từ đó. Docs gọi kết quả là "effectively-once" thay cho transaction kiểu Kafka. Chỉ có qua stream protocol.
-- **Filtering** (từ 3.13): publisher gắn một giá trị lọc cho mỗi message; broker dựng Bloom filter cho mỗi chunk trước khi ghi. Bloom filter có thể **dương tính giả**, nên client vẫn phải lọc lại. Ở 4.3, docs mô tả ba tầng: Bloom filter (theo chunk, dùng được qua mọi giao thức), filter expression (theo property hoặc SQL, mức message, không dương tính giả, nhưng *chỉ qua AMQP 1.0*, không qua stream protocol hay 0-9-1), và lọc phía client.
+- **Filtering** (từ 3.13): publisher gắn một giá trị lọc cho mỗi message; broker dựng Bloom filter cho mỗi chunk trước khi ghi. Bloom filter có thể **dương tính giả**, nên client vẫn phải lọc lại. Docs mô tả ba tầng: Bloom filter (theo chunk, dùng được qua mọi giao thức), filter expression (theo property hoặc SQL, mức message, không dương tính giả, nhưng *chỉ qua AMQP 1.0*, không qua stream protocol hay 0-9-1), và lọc phía client.
 
 ### 14.2.3 Super stream
 
@@ -126,27 +138,31 @@ Lý do thiết kế:
 |---|---|---|---|---|
 | Một queue + SAC | Một consumer hoạt động, có dự phòng | Thứ tự toàn cục, tải nhỏ | Throughput = một consumer | Thấp |
 | Consistent hash exchange + N queue + SAC | Hash vòng → queue; SAC mỗi queue | Ordering theo key, giữ được DLX/retry từng message, topology ít đổi | Key → queue không ổn định khi đổi binding/restart; tự gán consumer cho queue | Trung bình |
+| `x-modulus-hash` + N queue + SAC | Hash chia dư → queue; SAC mỗi queue | Ordering theo key, có DLX/retry từng message, số queue cố định; key giữ nguyên queue qua restart | Đổi số queue là xáo trộn gần hết key; tự gán consumer cho queue | Trung bình |
 | Stream đơn | Log, offset, filter, dedup | Replay, nhiều nhóm đọc, ở quy mô một stream | Không DLX/requeue từng message; không compaction | Trung bình |
 | Super stream + SAC | Partition stream, hash xác định, SAC theo nhóm | Ordering theo key + replay + nhiều nhóm đọc, khi đã có RabbitMQ | Chỉ qua stream protocol; số partition khó đổi; không có hệ sinh thái Kafka | Trung bình |
 | Kafka topic + consumer group | Partition, offset, consumer group | Hệ sinh thái (Connect, Streams, Flink), compaction, tiered storage, transaction | Retry/DLQ từng message phải tự dựng (hoặc share group, chương 10); thêm một hệ thống nếu chưa có | Cao nếu chưa có |
 | Pulsar (Key_Shared / Failover) | Subscription theo key trên log; storage BookKeeper | Ordering theo key + queue semantics + tiered storage trong một hệ | Vận hành nhiều thành phần; hệ sinh thái tích hợp nhỏ hơn Kafka (đánh giá của mình) | Cao |
 
-**Khuyến nghị.** Nếu đã có RabbitMQ và nhu cầu là **ordering theo key + replay vừa phải + vài nhóm đọc**, dùng **super stream + SAC** thay vì dựng thêm Kafka. Chỉ dùng consistent hash exchange khi cần tính năng per-message của queue (DLX, retry) *và* chấp nhận ordering có thể vỡ lúc đổi topology. Mình chuyển sang **Kafka** khi xuất hiện một trong ba thứ: compaction, retention dài vượt đĩa cục bộ, hoặc nhu cầu hệ sinh thái stream processing. Những thứ đó là lợi thế cấu trúc của Kafka, còn throughput thì không: ở 3.000 msg/s như ví dụ 14.3, cả hai hệ đều dư năng lực nhiều lần theo số liệu ở 14.2.4, nên thứ phân định là Connect/Flink và compaction. Nếu tổ chức đã vận hành Kafka, mặc định dùng Kafka cho luồng log.
+**Khuyến nghị.** Nếu đã có RabbitMQ và nhu cầu là **ordering theo key + replay vừa phải + vài nhóm đọc**, dùng **super stream + SAC** thay vì dựng thêm Kafka. Khi cần tính năng per-message của queue (DLX, retry), dùng `x-modulus-hash` + SAC với số queue chọn dư từ đầu. Chỉ dùng consistent hash exchange khi số queue thay đổi thường xuyên và thứ tự không bắt buộc. Lưu ý: retry từng message cũng phá thứ tự của key đó, vì message sau vượt lên trong lúc message trước chờ. Mình chuyển sang **Kafka** khi xuất hiện một trong ba thứ: compaction, retention dài vượt đĩa cục bộ, hoặc nhu cầu hệ sinh thái stream processing. Những thứ đó là lợi thế cấu trúc của Kafka, còn throughput thì không: ở 3.000 msg/s như ví dụ 14.3, cả hai hệ đều dư năng lực nhiều lần theo số liệu ở 14.2.4, nên thứ phân định là Connect/Flink và compaction. Nếu tổ chức đã vận hành Kafka, mặc định dùng Kafka cho luồng log.
 
 ## 14.5 Best practices
 
-- **Với ordering theo key cần bền qua rescale, dùng super stream thay vì consistent hash exchange.** Vì sao: hash của super stream xác định theo số partition cố định; vòng hash của plugin được dựng lại khi binding đổi. Khi không áp dụng: cần DLX/retry từng message và topology hầu như không đổi.
+- **Với ordering theo key, đừng dùng consistent hash exchange.** Vì sao: vòng hash dựng lại khi node khởi động, key có thể đổi queue. Dùng super stream, hoặc `x-modulus-hash` nếu cần DLX/retry từng message. Khi không áp dụng: chỉ cần chia đều tải, không cần thứ tự.
 - **Chọn số partition dư từ đầu, khoảng 2–3 lần số consumer dự kiến.** Vì sao: đổi số partition làm key đổi chỗ, giống Kafka; nhưng mỗi partition là một stream có replica riêng, nên dư hàng chục lần chỉ tốn tài nguyên. Khi không áp dụng: luồng không cần ordering theo key → stream đơn.
 - **Batch ở publisher khi cần throughput stream cao.** Vì sao: số liệu chính thức cho thấy kích thước chunk quyết định throughput. Khi không áp dụng: latency từng message quan trọng hơn throughput.
 - **Đặt tên producer và publishing ID xác định từ nguồn khi publisher có thể gửi lại.** Vì sao: broker nhớ publishing ID cao nhất của mỗi tên producer và bỏ bản có ID nhỏ hơn hoặc bằng; điều này chỉ có tác dụng khi ID lấy xác định từ nguồn (ví dụ sequence của outbox). Khi không áp dụng: dữ liệu chấp nhận trùng hoặc consumer idempotent theo khoá.
-- **Luôn lọc lại phía client khi dùng Bloom filter của stream.** Vì sao: Bloom filter có dương tính giả. Khi không áp dụng: dùng filter expression mức message (4.3) không có dương tính giả; lưu ý nó cần client AMQP 1.0, không dùng được với stream Java client ở 14.3.
+- **Luôn lọc lại phía client khi dùng Bloom filter của stream.** Vì sao: Bloom filter có dương tính giả. Khi không áp dụng: dùng filter expression mức message (từ 4.3) không có dương tính giả; lưu ý nó cần client AMQP 1.0, không dùng được với stream Java client ở 14.3.
 
 ## 14.6 Lỗi thường gặp trong production
 
-- **Triệu chứng**: sau khi thêm queue vào consistent hash exchange để scale, số dư một số tài khoản sai tạm thời. **Nguyên nhân**: vòng hash dựng lại, key chuyển queue khi message cũ còn ở queue cũ; hai consumer xử lý song song. **Phát hiện**: version thực thể đi lùi; thời điểm trùng với thay đổi binding. **Khắc phục**: drain trước khi đổi topology. Drain chỉ cứu được thay đổi có kế hoạch; restart ngoài ý muốn thì không phòng được, nên nếu thứ tự là bắt buộc, chuyển sang super stream.
+- **Triệu chứng**: sau khi thêm queue vào consistent hash exchange để scale, số dư một số tài khoản sai tạm thời. **Nguyên nhân**: vòng hash dựng lại, key chuyển queue khi message cũ còn ở queue cũ; hai consumer xử lý song song. **Phát hiện**: version thực thể đi lùi; thời điểm trùng với thay đổi binding. **Khắc phục**: drain trước khi đổi topology. Drain chỉ cứu được thay đổi có kế hoạch; restart ngoài ý muốn thì không phòng được, nên nếu thứ tự là bắt buộc, chuyển sang `x-modulus-hash` (số queue cố định) hoặc super stream.
 - **Triệu chứng**: consumer stream qua AMQP 0-9-1 throughput thấp hơn kỳ vọng nhiều lần. **Nguyên nhân**: đọc stream qua AMQP thay vì stream protocol; prefetch thấp. **Phát hiện**: so sánh với công cụ benchmark chính thức `stream-perf-test`. **Khắc phục**: client stream protocol; tăng prefetch nếu phải dùng AMQP.
 - **Triệu chứng**: consumer nhận message không khớp bộ lọc. **Nguyên nhân**: Bloom filter dương tính giả, client không lọc lại. **Phát hiện**: kiểm tra giá trị lọc trong message nhận được. **Khắc phục**: lọc phía client, hoặc dùng filter expression.
 - **Triệu chứng**: đĩa đầy vì stream; yêu cầu "giữ 1 năm" không đáp ứng được. **Nguyên nhân**: stream không có tiered storage. **Phát hiện**: dung lượng stream so với đĩa. **Khắc phục**: giảm retention, xuất dữ liệu cũ sang object storage bằng consumer riêng, hoặc chuyển luồng này sang Kafka có tiered storage.
+
+!!! note "Chưa có case công khai"
+    Mình chưa tìm được postmortem công khai đủ chi tiết về RabbitMQ Streams hoặc thứ tự theo key. Case về thứ tự và partition trên Kafka nằm ở [bộ Kafka](../kafka/README.md).
 
 ## 14.7 Câu hỏi Senior/Architect
 
@@ -171,3 +187,9 @@ Lý do thiết kế:
 - rabbitmq-server issue #8677 — stream compaction: https://github.com/rabbitmq/rabbitmq-server/issues/8677
 - Apache Kafka 3.9.0 release announcement (tiered storage): https://kafka.apache.org/blog/2024/11/06/apache-kafka-3.9.0-release-announcement/
 - Apache Pulsar — Messaging concepts: https://pulsar.apache.org/docs/next/concepts-messaging/
+
+Thêm khi cập nhật lên RabbitMQ 4.4, truy cập ngày 2026-12-29:
+
+- RabbitMQ docs — Modulus Hash Exchange (4.4): https://www.rabbitmq.com/docs/modulus-hash-exchange
+- RabbitMQ — Release notes 4.3.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.3.0.md
+- RabbitMQ — Release notes 4.4.0: https://github.com/rabbitmq/rabbitmq-server/blob/main/release-notes/4.4.0.md

@@ -1,0 +1,11 @@
+# Một node RabbitMQ để làm lab. Không dùng cho production: không TLS, còn user guest.
+name: public-books-rabbitmq-lab
+
+services:
+  rabbit:
+    image: rabbitmq:4.4.2-management
+    hostname: rabbit
+    ports:
+      - "127.0.0.1:5673:5672"     # AMQP
+      - "127.0.0.1:15673:15672"   # Management UI: guest / guest
+      - "127.0.0.1:15693:15692"   # Prometheus
