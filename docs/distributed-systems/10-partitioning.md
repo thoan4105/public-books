@@ -1,5 +1,8 @@
 # 10 — Partitioning (Sharding)
 
+!!! info "Phiên bản"
+    Đã rà lại ngày 2026-12-29 theo các tài liệu gốc ghi ở cuối bài. Phần PostgreSQL theo bản 19, Kafka theo 4.4, Cassandra theo cấu hình mặc định hiện hành.
+
 ## 1. Khái niệm
 
 ### 1.1. Replication giải quyết gì, partitioning giải quyết gì
@@ -59,7 +62,7 @@ Giải bài toán "đổi N làm xáo trộn tất cả".
 
 Ý tưởng: ánh xạ cả node và key lên một vòng tròn hash (0 → 2³²). Key thuộc về node đầu tiên theo chiều kim đồng hồ. Thêm/bớt một node chỉ ảnh hưởng đến các key nằm giữa node đó và node kế trước ⇒ trung bình chỉ **K/N** key phải di chuyển (thay vì gần như tất cả).
 
-**Vấn đề và cách chữa — virtual node:** với ít node thật, phân bố trên vòng rất lệch. Giải pháp: mỗi node vật lý được ánh xạ thành 100–256 điểm ảo trên vòng. Phân bố đều hơn, và khi một node chết, tải của nó được chia cho **nhiều** node khác thay vì dồn hết vào một node kế tiếp.
+**Vấn đề và cách chữa — virtual node:** với ít node thật, phân bố trên vòng rất lệch. Giải pháp: mỗi node vật lý được ánh xạ thành nhiều điểm ảo trên vòng. Nhiều hơn không phải lúc nào cũng tốt: Cassandra từng dùng 256, nay mặc định là 16 kèm thuật toán chọn vị trí cho đều. Phân bố đều hơn, và khi một node chết, tải của nó được chia cho **nhiều** node khác thay vì dồn hết vào một node kế tiếp.
 
 Cassandra, DynamoDB, Riak, và các hệ cache phân tán đều dùng cơ chế này.
 
@@ -75,9 +78,9 @@ Hệ quả thực tế:
 
 > **Chọn số partition ngay từ đầu, dư ra một cách có tính toán.** Tăng partition sau này với một topic có key-based ordering là thao tác gây gián đoạn ngữ nghĩa.
 
-Cách ước lượng: `numPartitions = max(throughput_mục_tiêu / throughput_một_partition, số_consumer_tối_đa_mong_muốn)`, rồi nhân hệ số dự phòng 2–3×. Một partition thường xử lý được vài chục MB/s; giới hạn thực tế thường là số consumer bạn muốn chạy song song.
+Cách ước lượng: `numPartitions = max(throughput_mục_tiêu / throughput_một_partition, số_consumer_tối_đa_mong_muốn)`, rồi nhân hệ số dự phòng 2–3×. Thông lượng một partition phải tự đo với cỡ message của bạn; giới hạn thực tế thường là số consumer bạn muốn chạy song song.
 
-Nhưng đừng quá tay: mỗi partition tốn file handle, memory ở broker, và làm tăng thời gian rebalance/failover. Cụm với 200k partition có thời gian controller failover tính bằng phút.
+Nhưng đừng quá tay: mỗi partition tốn file handle, memory ở broker, và làm tăng thời gian rebalance/failover. KRaft (bắt buộc từ Kafka 4) đã bỏ được đoạn controller mới phải nạp lại toàn bộ metadata từ ZooKeeper, nhưng chi phí trên broker thì vẫn còn.
 
 ### 2.4. Hot partition — vấn đề thực tế nhất
 
@@ -150,6 +153,21 @@ Các cách tốt hơn:
 
 ---
 
+### 2.8. Cell: chia cả hệ thống, không chỉ chia dữ liệu
+
+Partition chia **dữ liệu**. Cell chia luôn cả **ứng dụng phục vụ nó**: mỗi cell là một bản đầy đủ và độc lập, phục vụ một nhóm khách hàng, có kích thước tối đa cố định.
+
+| | Thêm máy vào một cụm chung | Thêm cell |
+|---|---|---|
+| Lỗi lan tới đâu | Toàn bộ khách hàng | Khách hàng của một cell |
+| Quy mô mỗi cụm | Tăng mãi, luôn ở mức **chưa từng thử** | Cố định, đã test tới trần |
+| Deploy | Rủi ro trên tất cả | Từng cell một |
+| Cái giá | Rẻ, đơn giản | Lớp định tuyến, tài nguyên dư, công cụ vận hành cho nhiều cell |
+
+Cột "quy mô" là lý do ít người nghĩ tới. Có những giới hạn chỉ lộ ra ở một kích thước mà bạn chưa từng chạy; case ở mục 7 là một ví dụ.
+
+---
+
 ## 3. Ví dụ trong domain
 
 ### 3.1. Partition bảng giao dịch trong PostgreSQL
@@ -178,7 +196,7 @@ Cạm bẫy:
 
 - Query **không có** `txn_date` phải quét mọi partition → chậm hơn bảng không partition. Đây là lý do partitioning có thể làm hệ thống **chậm đi** nếu chọn key sai.
 - Cần job tạo partition tương lai (`pg_partman` hoặc cron). Quên tạo → INSERT lỗi lúc 00:00.
-- Số partition lớn (>1000) làm tăng thời gian lập kế hoạch query.
+- Quá nhiều partition làm tăng thời gian lập kế hoạch và bộ nhớ. Tài liệu PostgreSQL nói planner xử lý ổn tới vài nghìn partition, **với điều kiện** truy vấn loại bỏ được gần hết ngay lúc lập kế hoạch.
 
 ### 3.2. Partition key cho Kafka topic `loan.events`
 
@@ -197,7 +215,7 @@ Nếu có nghiệp vụ thật sự cần ordering xuyên các khoản vay của
 
 Trước khi shard, hãy cạn kiệt các phương án rẻ hơn theo thứ tự:
 
-1. Tối ưu query và index (thường cho 10× dễ dàng nhất)
+1. Tối ưu query và index (rẻ nhất, làm trước)
 2. Connection pooling đúng (pgbouncer), giảm số connection
 3. Read replica cho đọc
 4. Partition bảng lớn trong cùng một instance
@@ -206,7 +224,7 @@ Trước khi shard, hãy cạn kiệt các phương án rẻ hơn theo thứ t�
 7. Tách theo domain (functional sharding): loan DB, customer DB, ledger DB
 8. **Rồi mới** shard theo key
 
-Sharding thêm chi phí vĩnh viễn: không còn transaction xuyên shard, không còn `JOIN` tự nhiên, không còn `UNIQUE` toàn cục, backup/restore phức tạp, migration schema × N. Trong đa số hệ thống lending Việt Nam (vài triệu khoản vay), bước 6–7 là đủ và bước 8 là quá sớm.
+Sharding thêm chi phí vĩnh viễn: không còn transaction xuyên shard, không còn `JOIN` tự nhiên, không còn `UNIQUE` toàn cục, backup/restore phức tạp, migration schema × N. Với vài triệu khoản vay, bước 6–7 thường là đủ và bước 8 là quá sớm.
 
 ---
 
@@ -250,15 +268,59 @@ Sharding thêm chi phí vĩnh viễn: không còn transaction xuyên shard, khô
 
 **6. `DELETE` hàng chục triệu dòng thay vì `DROP PARTITION`.** Sinh dead tuple khổng lồ, `autovacuum` chạy nhiều giờ, bloat, hiệu năng sụp. Đây là lý do chính đáng nhất để partition bảng lịch sử.
 
-**7. Quá nhiều partition.** 50k partition trong PostgreSQL → thời gian planning query tăng vọt, `pg_class` lớn. 100k partition trong Kafka → controller failover chậm, memory broker cao.
+**7. Quá nhiều partition.** 50k partition trong PostgreSQL → thời gian planning query tăng vọt, `pg_class` lớn. Quá nhiều partition trong Kafka → tốn file handle và bộ nhớ broker, khởi động lại lâu.
 
-**8. Shard theo `id % N` rồi cần thêm node.** Phải di chuyển ~(N-1)/N dữ liệu. Với TB dữ liệu và hệ thống 24/7, đây là dự án nhiều tháng.
+**8. Shard theo `id % N` rồi cần thêm node.** Thêm một node vào N node là phải di chuyển khoảng N/(N+1) dữ liệu. Với TB dữ liệu và hệ thống 24/7, đây là dự án nhiều tháng.
 
 **9. Transaction xuyên shard được thêm vào "tạm thời".** Một khi có, nó không bao giờ bị gỡ, và mọi lợi ích của sharding bị xói mòn.
 
 ---
 
-## 7. Câu hỏi Senior / Architect
+## 7. Case production
+
+### AWS Kinesis, 25/11/2020: thêm máy làm sập cả đội máy
+
+**Bối cảnh.** Kinesis có hai tầng. Back-end đã chia thành nhiều cell, mỗi cell giữ một phần các shard. Front-end gồm hàng nghìn máy, làm việc nhẹ: xác thực, hạn chế tốc độ, và chuyển request tới đúng back-end theo một bản đồ shard. Để dựng bản đồ đó, **mỗi máy front-end mở một thread tới từng máy front-end khác**.
+
+**Triệu chứng.** Từ 2:44 tới 3:47 sáng (giờ PST), AWS thêm một ít máy vào front-end. Tới 5:15 mới có cảnh báo: đọc và ghi đều lỗi, đủ loại lỗi, trên cả máy cũ lẫn máy mới. Phải tới 22:23 hôm đó mọi thứ mới bình thường. Cognito, CloudWatch, Lambda, EventBridge bị kéo theo.
+
+**Cơ chế.** Số thread mỗi máy phải giữ tỉ lệ với số máy trong đội. Thêm máy, *mọi* máy cùng tăng thread, và cùng vượt giới hạn thread của hệ điều hành. Bản đồ shard dựng dở, front-end không biết chuyển request đi đâu.
+
+Độ trễ gần hai tiếng giữa lúc thêm máy và lúc báo động có lý do: máy cũ mất tới một giờ mới biết hết về máy mới.
+
+**Vì sao gỡ máy mới ra vẫn chưa xong.** Máy đã hỏng phải khởi động lại. Dựng bản đồ shard tranh tài nguyên với phục vụ request, bật nhanh quá thì máy vừa lên lại bị coi là không khỏe và bị loại. Vì vậy họ chỉ thêm được vài trăm máy mỗi giờ, trong khi có hàng nghìn.
+
+**Cách xử lý.** Trước mắt: dùng máy lớn hơn để có ít máy hơn, cảnh báo theo số thread. Về lâu dài: đưa bản đồ shard sang một đội máy riêng, và **chia cell cho front-end** như đã làm với back-end. Lý do họ nêu cho việc chia cell: giữ mỗi phần chạy trong khoảng quy mô đã được test.
+
+**Áp vào hệ thống của bạn.** Tìm những tài nguyên tăng theo tích của hai con số cùng tăng:
+
+| Chỗ | Công thức |
+|---|---|
+| Kết nối PostgreSQL | số pod × `maximumPoolSize` |
+| Cache hoặc cluster nhúng (Hazelcast, Infinispan) | số pod × (số pod − 1) kết nối |
+| Kết nối tới Redis Cluster | số pod × số node × kết nối mỗi node |
+| Kết nối tới Kafka | số client × số broker |
+
+Với mỗi dòng, tính giá trị khi HPA lên **mức tối đa**, rồi so với giới hạn:
+
+```sql
+SELECT count(*) AS dang_dung, current_setting('max_connections') AS toi_da
+  FROM pg_stat_activity;
+```
+
+```bash
+kubectl exec <pod> -- sh -c 'cat /proc/1/status | grep Threads; cat /sys/fs/cgroup/pids.max'
+```
+
+Thêm một luật: thay đổi *số lượng máy* cũng là một lần deploy. Có theo dõi, có đường lùi, và chờ đủ lâu trước khi làm bước tiếp theo.
+
+**Giới hạn.** AWS không công bố giá trị giới hạn thread hay số máy chính xác.
+
+**Case liên quan.** Chia shard database trong thực tế: [Notion và Figma](../database-internals/05-phan-tan/05-03-sharding.md#6-case-production).
+
+---
+
+## 8. Câu hỏi Senior / Architect
 
 **Q1. Chọn partition key thế nào?**
 Khung bốn câu hỏi ở mục 2.5. Điểm phân loại: ứng viên có nhắc tới **bất biến nghiệp vụ** không, hay chỉ nói về phân bố đều. Người có kinh nghiệm sẽ nói: partition key quyết định bất biến nào tôi ép được rẻ.
@@ -280,6 +342,16 @@ Không. Trình tự ở mục 3.3. 500 triệu dòng là hoàn toàn nằm trong
 
 **Q7. Partitioning và replication khác nhau thế nào, và tại sao chúng luôn đi cùng nhau?**
 Partitioning chia dữ liệu để scale ghi/dung lượng; replication nhân bản dữ liệu để bền và scale đọc. Đi cùng nhau vì partition đơn lẻ vẫn là SPOF: mất node chứa partition P là mất toàn bộ dữ liệu của P. Kafka thể hiện rõ nhất: `partitions × replication.factor`.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- AWS, [Summary of the Amazon Kinesis Event in the Northern Virginia (US-EAST-1) Region](https://aws.amazon.com/message/11201/), 25/11/2020
+- PostgreSQL 19, [Table Partitioning](https://www.postgresql.org/docs/19/ddl-partitioning.html) (giới hạn của unique constraint, số partition)
+- Cassandra, [cassandra.yaml](https://github.com/apache/cassandra/blob/trunk/conf/cassandra.yaml) (`num_tokens: 16`)
 
 ---
 

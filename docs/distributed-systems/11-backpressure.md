@@ -1,5 +1,8 @@
 # 11 — Backpressure & Flow Control
 
+!!! info "Phiên bản"
+    Đã rà lại ngày 2026-12-29 theo các tài liệu gốc ghi ở cuối bài. Số đo ở mục 2.10 lấy từ [lab](14-lab.md), chạy trên Java 21.
+
 ## 1. Khái niệm
 
 ### 1.1. Định nghĩa
@@ -94,10 +97,11 @@ Kafka có backpressure tự nhiên: consumer **kéo** khi sẵn sàng. Nếu con
 `basicQos(prefetch)` = số message chưa ack mà broker được phép đẩy cho một consumer.
 
 - `prefetch = 0` (không giới hạn): broker đẩy toàn bộ → **OOM**
+- Spring AMQP đặt sẵn 250: ổn với message nhỏ, quá nhiều với message lớn hoặc việc chậm
 - `prefetch = 1`: an toàn tuyệt đối nhưng throughput thấp (round-trip mỗi message)
 - `prefetch = số thread × 2`: điểm cân bằng thường dùng
 
-RabbitMQ còn có **flow control ở broker**: khi memory vượt `vm_memory_high_watermark` (mặc định 40% RAM) hoặc đĩa dưới `disk_free_limit`, broker **chặn publisher**. Đây là backpressure ở tầng broker — publisher sẽ thấy `connection.blocked`. Ứng dụng phải xử lý sự kiện này, nếu không nó sẽ treo im lặng.
+RabbitMQ còn có **flow control ở broker**: khi memory vượt `vm_memory_high_watermark` (mặc định 60% RAM ở RabbitMQ 4) hoặc đĩa dưới `disk_free_limit`, broker **chặn publisher**. Đây là backpressure ở tầng broker — publisher sẽ thấy `connection.blocked`. Ứng dụng phải xử lý sự kiện này, nếu không nó sẽ treo im lặng.
 
 ### 2.6. Thread pool và bulkhead
 
@@ -142,14 +146,20 @@ Chiến lược:
 | **Theo ưu tiên** | Giữ giao dịch thanh toán, vứt request báo cáo |
 | **Adaptive concurrency** | Tự động điều chỉnh giới hạn đồng thời dựa trên latency đo được (Netflix `concurrency-limits`, thuật toán kiểu Vegas/Gradient) |
 
-**Vứt theo deadline là kỹ thuật rẻ và hiệu quả nhất mà ít người dùng.** Nếu request mang deadline (bài 03) và deadline đã qua, xử lý nó là lãng phí thuần túy — và trong lúc quá tải, lãng phí là thứ giết bạn.
+**Vứt theo deadline rẻ mà ít người dùng.** Nếu request mang deadline (bài 03) và deadline đã qua, xử lý nó là lãng phí thuần túy — và trong lúc quá tải, lãng phí là thứ giết bạn.
 
 ```java
-if (System.nanoTime() > request.deadlineNanos()) {
+// deadlineNanos tính tại máy này, lúc nhận request: nanoTime() + thời gian còn lại mà caller gửi sang
+long left = request.deadlineNanos() - System.nanoTime();
+if (left < expectedWorkNanos) {              // KHÔNG phải left < 0
     meterRegistry.counter("request.shed.expired").increment();
     throw new DeadlineExceededException();   // không tốn CPU và DB cho việc vô ích
 }
 ```
+
+So với **thời gian cần để làm xong**, đừng so với 0. Khi hàng đợi dài, việc được lấy ra luôn nằm sát mép hạn: vẫn "chưa quá hạn", nhưng làm xong thì đã trễ. Trong [lab](14-lab.md#lab-1-hỏng-luôn-dù-nguyên-nhân-đã-hết), điều kiện `left < 0` gần như không cứu được gì, còn chừa ra ba lần thời gian xử lý thì hệ thống hồi phục ngay.
+
+Cũng vì lý do đó, Google SRE gợi ý đổi hàng đợi sang LIFO hoặc CoDel khi quá tải: phục vụ request mới đến, vì người gửi request cũ có lẽ đã bỏ đi.
 
 ### 2.8. Rate limiting
 
@@ -167,7 +177,7 @@ Phân tán: dùng Redis với script Lua để atomic. Chú ý: rate limiter t�
 
 ### 2.9. Sizing connection pool — nơi hay sai nhất
 
-**HikariCP:** công thức thường được trích dẫn `connections = ((core_count × 2) + effective_spindle_count)` cho DB. Với server 8 core + SSD: khoảng 20.
+**HikariCP:** công thức thường được trích dẫn `connections = ((core_count × 2) + effective_spindle_count)` cho DB. Với server 8 core, 1 đĩa: khoảng 17. Chính tài liệu HikariCP nói công thức chưa được kiểm chứng nhiều với SSD, và SSD nghiêng về **ít** kết nối hơn, không phải nhiều hơn. Coi nó là điểm bắt đầu để đo, xem [Cỡ pool](../database-internals/06-application/06-01-jdbc-va-pool.md#4-cỡ-pool).
 
 **Trực giác quan trọng:** pool **lớn hơn** không cho throughput cao hơn nếu DB đã bão hòa. Nó chỉ **di chuyển hàng đợi** từ ứng dụng vào DB, nơi bạn không kiểm soát được và nơi mỗi connection tốn thêm memory + context switch. Với PostgreSQL, mỗi connection là một process; 500 connection là 500 process.
 
@@ -179,7 +189,46 @@ tổng maxPoolSize của mọi instance ≤ max_connections của PostgreSQL - d
 ```
 Với 20 pod × `maxPoolSize=20` = 400 connection, trong khi `max_connections=200` → các pod tranh nhau và lỗi ngẫu nhiên. Dùng **pgbouncer** (transaction pooling) nếu số pod lớn.
 
-**`connectionTimeout` ngắn (500 ms–2 s)** là một dạng load shedding: khi pool cạn, fail nhanh tốt hơn xếp hàng.
+**`connectionTimeout` ngắn (500 ms–2 s, thay cho mặc định 30 s)** là một dạng load shedding: khi pool cạn, fail nhanh tốt hơn xếp hàng.
+
+---
+
+### 2.10. Metastable failure: hỏng luôn dù nguyên nhân đã hết
+
+Mạng chập chờn mười giây. Mạng khỏe lại. Hệ thống vẫn chết, và cứ chết mãi tới khi có người tắt bớt lưu lượng. Paper *Metastable Failures in Distributed Systems* (HotOS 2021) đặt tên cho dạng sự cố này và tách nó thành ba phần:
+
+| Phần | Ý nghĩa | Ví dụ |
+|---|---|---|
+| **Trạng thái dễ tổn thương** | Chạy hoàn toàn bình thường, nhưng nếu ngã thì không tự dậy được | Tải 280 req/s, database chịu 300, mỗi lỗi được thử lại một lần |
+| **Tác nhân** (trigger) | Cú xô. Bao nhiêu thứ làm được việc này | Mạng đứt 10 giây, deploy, cache bị xóa |
+| **Vòng tự nuôi** (sustaining effect) | Thứ giữ hệ thống nằm im | Chậm → timeout → retry → tải gấp đôi → càng chậm |
+
+Nhóm tác giả gọi **vòng tự nuôi** là nguyên nhân gốc, không phải tác nhân. Sửa tác nhân thì lần sau có tác nhân khác.
+
+**Số đo từ lab.** Database chịu 400 truy vấn/giây, tải 200 yêu cầu/giây, tức mới dùng một nửa. Database treo 3 giây rồi khỏe hẳn. Tải không đổi từ đầu tới cuối. Theo dõi trong 14 giây sau đó:
+
+| Cách retry | Tải vào database | Kết quả |
+|---|---|---|
+| Không retry | 200/s | Hồi phục sau khoảng 4 giây |
+| Một tầng, gọi tối đa 3 lần | 600/s | **0 request thành công, không tự dậy** |
+| Hai tầng, 3 × 3 | 1800/s | **0 request thành công, không tự dậy** |
+| Một tầng, retry tối đa 10% | 220/s | Hồi phục sau khoảng 4 giây |
+| Hai tầng, bỏ việc không còn kịp làm | giảm về 200/s sau 2 giây | Hồi phục ngay |
+| Hai tầng, hàng đợi tối đa 40 | giảm về 200/s sau 1 giây | Hồi phục ngay |
+
+Hai dòng in đậm là cùng một hệ thống đang chạy ở **50% công suất** ngay trước sự cố. Dashboard CPU không cho thấy điều gì bất thường.
+
+**Công suất thật sự** vì vậy không phải là "database chịu 400". Nó là mức tải mà từ đó hệ thống còn tự đứng dậy được, xấp xỉ `sức chứa ÷ hệ số khuếch đại lớn nhất`. Với ba lần gọi: 400 ÷ 3 ≈ 133 yêu cầu/giây. Với chín lần: 44.
+
+**Những vòng tự nuôi khác** mà paper nêu:
+
+- *Cache:* cache có tỉ lệ trúng 90% bị mất → database nhận gấp 10 → truy vấn timeout → không ai nạp lại được cache. Chi tiết ở [Redis: Caching patterns](../redis/08-caching-patterns.md).
+- *Xử lý lỗi chậm:* đường lỗi chụp stack trace, ghi log đồng bộ, gọi DNS. Càng lỗi càng tốn máy, càng tốn máy càng lỗi.
+- *Kết nối vừa dùng được ưu tiên dùng lại:* kết nối đi qua đường mạng nghẽn trả về sau cùng, nên luôn nằm trên đỉnh pool và hút thêm truy vấn vào đúng đường nghẽn đó. Lỗi này mất hơn hai năm mới giải thích được; bản vá là một dòng.
+
+**Khi đang bị:** nguyên nhân ban đầu lúc này không quan trọng nữa. Phải giảm tải mạnh tay: tắt retry, chặn bớt request ở cửa, hoặc dừng một phần client. Rồi mở lại **từ từ**. Khởi động lại riêng database thường không giúp gì, vì đám retry vẫn đợi sẵn.
+
+**Phòng trước:** giới hạn độ khuếch đại (retry budget, một tầng), giới hạn hàng đợi, và làm cho đường lỗi rẻ như đường thành công.
 
 ---
 
@@ -260,13 +309,14 @@ CPU 60% khi mọi thread đang chờ IO là bình thường — CPU **không** p
 1. **Không có hàng đợi vô hạn ở bất kỳ đâu.** Kiểm tra: `ExecutorService`, `LinkedBlockingQueue`, RabbitMQ prefetch, Reactor `onBackpressureBuffer`, `WebClient` connection pool.
 2. **Giới hạn đồng thời ở mọi ranh giới ra ngoài** (bulkhead), tách theo downstream.
 3. **Fail fast khi cạn tài nguyên.** `connectionTimeout` ngắn, `maxWaitDuration` ngắn.
-4. **Vứt request đã hết deadline** trước khi tốn CPU/DB cho chúng.
+4. **Vứt request không còn kịp deadline** trước khi tốn CPU/DB cho chúng.
 5. **Đặt `statement_timeout` ở PostgreSQL** — lưới an toàn không phụ thuộc code ứng dụng.
 6. **Pool size dựa trên Little's Law và năng lực downstream**, không dựa vào cảm giác. Lớn hơn không phải tốt hơn.
 7. **Cảnh báo trên chỉ số hàng đợi**, không chỉ CPU/memory.
 8. **Với virtual thread, thêm semaphore tường minh** — thread không còn là giới hạn tự nhiên.
 9. **Test với downstream chậm**, không chỉ downstream chết. Fault injection với độ trễ (toxiproxy, Istio) tìm ra nhiều lỗi hơn là kill pod.
-10. **Circuit breaker + bulkhead + retry budget đi cùng nhau.** Ba thứ này giải ba vấn đề khác nhau: ngừng gọi khi hỏng, giới hạn tài nguyên, giới hạn khuếch đại.
+10. **Biết công suất tự hồi phục của mình**, không chỉ công suất tối đa (mục 2.10). Test bằng cách làm downstream treo vài giây dưới tải đỉnh rồi xem hệ thống có tự dậy không.
+11. **Circuit breaker + bulkhead + retry budget đi cùng nhau.** Ba thứ này giải ba vấn đề khác nhau: ngừng gọi khi hỏng, giới hạn tài nguyên, giới hạn khuếch đại.
 
 ---
 
@@ -294,7 +344,53 @@ CPU 60% khi mọi thread đang chờ IO là bình thường — CPU **không** p
 
 ---
 
-## 7. Câu hỏi Senior / Architect
+## 7. Case production
+
+### Slack, 04/01/2021: autoscaler gỡ máy đúng lúc cần thêm
+
+**Bối cảnh.** Ngày làm việc đầu năm. Sau kỳ nghỉ, cache phía client đều nguội, nên mỗi người mở Slack lại kéo nhiều dữ liệu hơn bình thường. Tải nhảy từ mức thấp nhất năm lên một trong những ngày cao nhất, trong một đêm. Slack nối các mạng riêng (VPC) của mình bằng AWS Transit Gateway.
+
+**Triệu chứng.** Sáng giờ Mỹ, lỗi tăng dần, rồi dashboard và cảnh báo mất trước. 6:57 vẫn còn 99% tin nhắn gửi được. 7:00 là đỉnh nhỏ đầu giờ do các cron job khắp nơi, và web tier bão hòa. Slack ngừng hoạt động. Khoảng 9:15 dùng lại được nhưng chậm; 10:40 mới bình thường.
+
+**Cơ chế.** Transit Gateway không giãn kịp và làm rơi gói tin. Từ đó mọi thứ đi theo Little's Law: gọi backend lâu hơn, mỗi thread bị giữ lâu hơn.
+
+1. Thread ngồi **chờ**, nên CPU **giảm**. Autoscaler nhìn CPU, thấy rảnh, bớt máy.
+2. Ngay sau đó tín hiệu thứ hai, số thread đang bận, tăng vọt. Autoscaler quay ra thêm 1.200 máy trong 14 phút.
+3. Dịch vụ cấu hình máy mới cũng đi qua mạng hỏng đó. Bị gọi dồn dập, nó chạm giới hạn số file mở của Linux và một hạn mức của AWS.
+4. Máy tạo ra mà chưa cấu hình xong vẫn được tính vào trần của nhóm autoscaling. Chạm trần, không thêm được máy nào nữa.
+
+Dashboard mất vì chúng nằm khác VPC với database của mình, tức là cũng đi qua Transit Gateway.
+
+**Cách xử lý.** Tắt việc giảm máy, dọn máy hỏng, sửa dịch vụ cấu hình. Load balancer có *panic mode*: khi quá nhiều máy bị báo là hỏng thì bỏ qua health check và chia đều cho tất cả. Cùng với retry và circuit breaker, nó kéo Slack trở lại. AWS tăng công suất Transit Gateway bằng tay.
+
+**Áp vào hệ thống của bạn.** Với service chủ yếu chờ I/O, CPU thấp có thể nghĩa là *đang chết*. Đừng để HPA chỉ nhìn CPU, và đừng cho nó bớt máy vội:
+
+```yaml
+spec:
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 60 } }
+    - type: Pods
+      pods:
+        metric: { name: tomcat_threads_busy_ratio }      # metric tự định nghĩa, cần adapter
+        target: { type: AverageValue, averageValue: "600m" }
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 600
+      policies: [{ type: Percent, value: 10, periodSeconds: 60 }]
+```
+
+HPA lấy số **lớn nhất** trong các metric, nên thêm metric thứ hai là chặn được bước 1. Chặn bước 3 thì cần test: ra lệnh tăng gấp đôi số pod một lần và xem registry, config server, database có chịu được không.
+
+Cảnh báo cho đúng dấu hiệu "chờ": CPU giảm **trong khi** thread bận tăng.
+
+**Giới hạn.** Slack không mô tả vụ này là metastable: khi mạng được sửa, mọi thứ trở lại. Phần giống là các cơ chế tự động đẩy tình hình xấu thêm.
+
+**Case liên quan.** Một ví dụ metastable thật: hệ quản lý máy chủ của EC2 kẹt trong quá tải sau khi DynamoDB đã sống lại, [bài 03, mục 7.1](03-failure-modes.md#71-aws-dynamodb-1920102025-kiểm-tra-xong-rồi-mới-ghi).
+
+---
+
+## 8. Câu hỏi Senior / Architect
 
 **Q1. Backpressure là gì và vì sao cần?**
 Cơ chế lan tín hiệu quá tải ngược về nguồn. Cần vì không có nó, hệ thống chỉ còn hai lựa chọn: buffer vô hạn (OOM, latency vô hạn) hoặc mất dữ liệu im lặng. Nêu được ba lựa chọn (buffer/drop/block) và việc phải chọn tường minh là dấu hiệu hiểu sâu.
@@ -316,6 +412,20 @@ Ngược lại — nó gỡ bỏ giới hạn số thread, mà giới hạn đó
 
 **Q7. Bạn giám sát quá tải bằng chỉ số nào?**
 Không phải CPU (service IO-bound có CPU thấp khi đang chết). Dùng: độ dài hàng đợi, số thread chờ connection (`hikaricp_connections_pending`), consumer lag, tỉ lệ bulkhead cạn, tỉ lệ request bị shed, và latency p99 so với p50 (khoảng cách giãn ra là dấu hiệu hàng đợi đang hình thành).
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Slack, [Slack's Outage on January 4th 2021](https://slack.engineering/slacks-outage-on-january-4th-2021/)
+- Nathan Bronson và cộng sự, [Metastable Failures in Distributed Systems](https://sigops.org/s/conferences/hotos/2021/papers/hotos21-s11-bronson.pdf), HotOS 2021
+- Google SRE, [Addressing Cascading Failures](https://sre.google/sre-book/addressing-cascading-failures/)
+- AWS Builders' Library, [Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)
+- HikariCP, [About Pool Sizing](https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing)
+- RabbitMQ, [Memory Threshold and Limit](https://www.rabbitmq.com/docs/memory) · Spring AMQP, [Container Configuration](https://docs.spring.io/spring-amqp/reference/amqp/containerAttributes.html)
+- Kubernetes, [Horizontal Pod Autoscaling](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/)
 
 ---
 

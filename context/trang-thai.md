@@ -1,6 +1,6 @@
 # Trạng thái công việc
 
-Cập nhật: 2026-12-28
+Cập nhật: 2026-12-29
 
 ## Đã xong
 
@@ -25,6 +25,10 @@ Tài liệu phải vừa cung cấp kiến thức, vừa có ví dụ và đối
 - Bộ Database: đã push 2026-12-29, chờ người dùng góp ý.
 - Database, chưa có case công khai đủ tốt: index bloat (02-01), cấu hình bộ nhớ (01-02). Bài gốc của Uber không mở được, 01-03 dựa trên LWN và ghi rõ là nguồn gián tiếp.
 - Database, phần InnoDB và Oracle: chỉ đối chiếu tài liệu ở chỗ đã sửa, chưa chạy lab.
+- Distributed: lab dùng Java thuần, không dùng Toxiproxy + Spring như kế hoạch.
+- Redis, không tìm được case công khai đủ tốt: script Lua làm treo server (12), Redis Stream (11), mất tiền do Redis lock (09, thay bằng tranh luận Kleppmann–antirez và Jepsen etcd).
+- Redis, lab 7 không tái hiện được spike do eviction của GitLab; bài ghi rõ như vậy. Mỗi lab mới chạy một lần.
+- Redis, hai đoạn lệnh trong bài lấy từ tài liệu, chưa chạy thử vì Docker đã tắt: script Lua treo (12, mục 6) và `HOTKEYS` (14).
 - Loại C (skipped) và share group: chưa tìm được postmortem công khai, đã ghi rõ trong bài.
 - Tiered storage (KIP-405) mới nhắc ở `13`, chưa có bài. Nguồn đã đọc: bài Honeycomb về metadata của Confluent Tiered Storage (bản thương mại).
 - Ngoài Kafka, chưa sửa: mô tả SYN queue ở `base-os/01` và `base-os/05` cần đối chiếu lại.
@@ -36,4 +40,5 @@ Tài liệu phải vừa cung cấp kiến thức, vừa có ví dụ và đối
 | 0 | Hai bài Kafka làm thử | Khuôn mẫu đã được duyệt 2026-12-28 |
 | 1 | Toàn bộ Kafka: sửa lỗi, cập nhật 4.4, case, bài 14 (share group), bài 15 và `labs/kafka` | Đã push và deploy 2026-12-28 (`eb9ae7d`) |
 | 2 | Database: sửa 11 bài tầng 0–1 theo PG 19, viết 11 bài tầng 2–6, `07-lab.md`, `labs/database` | Đã push 2026-12-29 |
-| 3–6 | Xem mục 4 của kế hoạch | Chưa bắt đầu; tiếp theo là Distributed Systems và Redis |
+| 3 | Distributed Systems (13 bài + `14-lab.md`, `labs/distributed`) và Redis theo 8.10.3 (17 bài + `18-lab.md`, `labs/redis`); viết lại `redis/15` | Đã viết xong 2026-12-29, đã push 2026-12-29 |
+| 4–6 | Xem mục 4 của kế hoạch | Chưa bắt đầu; tiếp theo là Base OS |

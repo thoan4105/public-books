@@ -1,5 +1,8 @@
 # 05 — Distributed Lock
 
+!!! info "Phiên bản"
+    Đã rà lại ngày 2026-12-29 theo các tài liệu gốc ghi ở cuối bài. Các lệnh Redis có điều kiện (`DELEX`, `SET ... IFEQ`) cần Redis 8.4 trở lên.
+
 ## 1. Khái niệm
 
 ### 1.1. Hai mục đích hoàn toàn khác nhau
@@ -47,6 +50,8 @@ else
 end
 ```
 
+Từ Redis 8.4, một lệnh làm thay được script này: `DELEX lock:facility:9931 IFEQ <random-uuid>`.
+
 **Vì sao cần UUID:** node A acquire, bị GC pause 35 s, lock hết hạn ở giây 30, node B acquire. Node A tỉnh dậy, gọi `DEL lock:...` → **xóa lock của B**. Với UUID check, A không xóa được.
 
 Nhưng chú ý: UUID check chỉ chống *xóa nhầm*. Nó **không** chống được việc A và B cùng làm việc trong khoảng giây 30–35. Đó là vấn đề khác và nghiêm trọng hơn.
@@ -67,7 +72,9 @@ Node B:                        ├─acquire──┼──[làm việc]──�
 
 **Kết luận quan trọng: không có TTL nào đủ dài để an toàn tuyệt đối.** Tăng TTL chỉ giảm xác suất và tăng thời gian kẹt khi node thật sự chết.
 
-**Watchdog / auto-renewal** (Redisson làm mặc định: gia hạn lock mỗi `TTL/3`) giảm vấn đề TTL quá ngắn nhưng **không giải quyết được GC pause** — vì thread watchdog cũng bị pause cùng lúc.
+**Watchdog / auto-renewal** (Redisson: thời hạn mặc định 30 giây, tự gia hạn chừng nào tiến trình còn sống) giảm vấn đề TTL quá ngắn nhưng **không giải quyết được GC pause** — vì thread watchdog cũng bị pause cùng lúc.
+
+Bẫy nhỏ: watchdog chỉ chạy khi bạn **không** truyền `leaseTime`. `tryLock(2, 30, SECONDS)` nghĩa là chờ tối đa 2 giây, giữ tối đa 30 giây, và không ai gia hạn cả. Hết hạn mà vẫn `unlock()` thì nhận `IllegalMonitorStateException`: đừng nuốt lỗi này, nó báo rằng bạn vừa làm việc không có lock.
 
 ### 2.3. Fencing token — cách chữa đúng
 
@@ -90,8 +97,12 @@ UPDATE credit_facility
    SET used_amount = used_amount + :amt,
        fence_token = :token
  WHERE id = :id
-   AND fence_token < :token;          -- node cũ với token nhỏ hơn bị chặn
+   AND fence_token <= :token;         -- node cũ với token nhỏ hơn bị chặn
 ```
+
+Dùng `<=` để người đang giữ lock ghi được nhiều lần với cùng token. Fencing chỉ chặn *người cũ*; nó không chặn cùng một người gửi lại câu lệnh hai lần, việc đó vẫn cần idempotency.
+
+Redisson có `RFencedLock` trả về token tăng dần mỗi lần chiếm lock. Token chỉ có ích khi nơi nhận dữ liệu kiểm tra nó.
 
 Nếu bạn đã làm được điều này, hãy hỏi câu tiếp theo: *tại sao vẫn cần distributed lock?* Câu trả lời thường là: không cần.
 
@@ -113,11 +124,13 @@ Redlock (Antirez): acquire lock trên N Redis master độc lập, thành công 
 
 **ZooKeeper**: tạo ephemeral sequential znode dưới `/locks/resource`. Node có sequence nhỏ nhất giữ lock. Các node khác `watch` node liền trước (tránh herd effect).
 
-Ưu điểm thật sự: **ephemeral node được xóa khi session chết**, và session sống nhờ heartbeat. Không có TTL cứng → không có chuyện "lock hết hạn khi công việc chưa xong" nếu client còn kết nối. Và `czxid` cho fencing token miễn phí.
+Ưu điểm thật sự: **ephemeral node được xóa khi session chết**, và session sống nhờ heartbeat. Không phải tự đoán TTL theo thời gian làm việc: lock còn chừng nào session còn. Và `czxid` cho fencing token miễn phí.
 
 Nhưng vẫn không giải quyết GC pause: nếu client pause > `sessionTimeout`, ZK xóa ephemeral node, client khác chiếm lock, client cũ tỉnh dậy vẫn tưởng mình giữ lock. **Client bắt buộc phải kiểm tra trạng thái session trước mỗi thao tác quan trọng** — điều mà hầu như không ai làm.
 
-**etcd**: lease + key với lease đó; `keepalive` gia hạn. `revision` của etcd là số đơn điệu toàn cục → fencing token tự nhiên. Kubernetes dùng chính cơ chế này cho `Lease` object và leader election của controller.
+**etcd**: lease + key với lease đó; `keepalive` gia hạn. `revision` của etcd là số đơn điệu toàn cục → fencing token tự nhiên. Kubernetes không dùng lease của etcd cho việc bầu leader: controller cập nhật object `Lease` qua API server, và dựa vào `resourceVersion` để hai bên không ghi đè nhau ([bài 06](06-leader-election.md)).
+
+Jepsen kiểm etcd 3.4.3 và thấy lock của nó cũng bị hai bên cùng giữ, xem mục 7.
 
 ### 2.6. DB-based lock
 
@@ -128,7 +141,11 @@ SELECT pg_advisory_xact_lock(hashtext('facility:9931'));
 -- tự động giải phóng khi transaction kết thúc
 ```
 
-Ưu: giải phóng tự động khi transaction commit/rollback hoặc **khi connection chết** — không có TTL, không có vấn đề GC pause vì lock gắn với session TCP. Nhược: chỉ trong một cụm PostgreSQL; tất cả lock đi qua một node; `hashtext` có thể va chạm (dùng 2 tham số `int` để giảm rủi ro).
+Ưu: giải phóng tự động khi transaction commit/rollback hoặc **khi connection chết**. Không có TTL phải đoán. App bị GC pause thì lock **vẫn còn** miễn là kết nối còn, nên người khác không chen vào được.
+
+Nó không miễn nhiễm hoàn toàn: kết nối đứt hoặc database failover thì lock mất, còn việc bạn đang làm **ngoài** database (gọi API, ghi file) vẫn chạy tiếp. Phần việc nằm trong chính transaction giữ lock thì an toàn, vì nó bị rollback cùng lúc.
+
+Nhược: chỉ trong một cụm PostgreSQL; tất cả lock đi qua một node; `hashtext` có thể va chạm (dùng 2 tham số `int` để giảm rủi ro).
 
 **Row lock:**
 
@@ -192,7 +209,7 @@ UPDATE credit_facility
 -- rowsAffected = 0 → vượt hạn mức, từ chối
 ```
 
-Một câu lệnh. Atomic. Không lock ứng dụng, không TTL, không GC pause, không phụ thuộc Redis. **Đây là câu trả lời đúng cho 80% trường hợp người ta định dùng distributed lock.**
+Một câu lệnh. Atomic. Không lock ứng dụng, không TTL, không GC pause, không phụ thuộc Redis. **Hãy thử cách này trước mọi loại lock.**
 
 ---
 
@@ -227,10 +244,10 @@ Lưu ý ShedLock: nó là **efficiency lock**, không phải correctness lock. N
 |---|---|---|---|---|---|---|
 | Redis single | Không | Không | Mất khi failover | Rất thấp | Thấp | Efficiency only |
 | Redlock | Vẫn không đủ | Không | Tốt hơn | Thấp | **Cao** (N cụm riêng) | Tranh cãi |
-| Redisson + watchdog | Không | Không | Như Redis | Thấp | Thấp | Tiện, che giấu rủi ro |
+| Redisson + watchdog | Không | Có, nếu dùng `RFencedLock` và nơi nhận kiểm token | Như Redis | Thấp | Thấp | Tiện, che giấu rủi ro |
 | ZooKeeper | Gần đúng | **Có** (zxid) | Tốt (quorum) | Trung bình | Cao | Cần kiểm tra session |
-| etcd lease | Gần đúng | **Có** (revision) | Tốt | Trung bình | Trung bình | Nền của k8s |
-| PG advisory lock | **Tốt** | Không cần | Theo DB | Thấp | Rất thấp | Giới hạn 1 cụm DB |
+| etcd lease | Gần đúng | **Có** (revision) | Tốt | Trung bình | Trung bình | Không có fencing thì hai bên vẫn cùng giữ được |
+| PG advisory lock | **Tốt** cho việc trong cùng DB | Cần, nếu việc nằm ngoài DB | Theo DB | Thấp | Rất thấp | Giới hạn 1 cụm DB |
 | `SELECT FOR UPDATE` | **Tốt nhất** | Không cần | Theo DB | Thấp | Rất thấp | Lock ở nơi có dữ liệu |
 | Không lock (atomic update) | **Tốt nhất** | Không cần | Theo DB | Thấp nhất | Không có | Ưu tiên số 1 |
 
@@ -271,7 +288,48 @@ Lưu ý ShedLock: nó là **efficiency lock**, không phải correctness lock. N
 
 ---
 
-## 7. Câu hỏi Senior / Architect
+## 7. Case production
+
+### Jepsen và etcd 3.4.3, 2020: mất 18% cập nhật dù có lock
+
+**Bối cảnh.** etcd là kho dữ liệu mà Kubernetes dựa vào để lưu trạng thái. Jepsen kiểm phần key-value và không tìm ra lỗi nhất quán nào, kể cả khi mạng chia cắt, đồng hồ lệch, tiến trình bị treo. Rồi họ kiểm phần lock.
+
+**Triệu chứng.** Hai tiến trình cùng giữ một lock. Với lease 1–3 giây, chuyện này thường xảy ra sau vài phút chạy, trên cụm **khỏe mạnh**. Ở một bài thử khác, năm tiến trình dùng lock etcd để thay nhau thêm phần tử vào một tập, với lease 2 giây và cứ 5 giây lại treo tiến trình: khoảng **18%** cập nhật đã báo thành công bị mất.
+
+**Cơ chế.** Có hai lớp:
+
+- Một bug: client chờ lock, trong lúc chờ thì lease hết hạn. Khi lock được nhả, server báo "bạn giữ lock" mà không kiểm lại lease.
+- Một giới hạn không sửa được: để lock không kẹt mãi khi người giữ chết, dịch vụ buộc phải thu hồi sau một thời hạn. Nếu người giữ chỉ *chậm* chứ chưa chết, sẽ có lúc hai bên cùng tin mình đang giữ.
+
+Đồng thuận Raft bên dưới vẫn đúng hoàn toàn. Thứ sai là suy luận "kho nhất quán mạnh, nên lock trên nó loại trừ lẫn nhau được".
+
+**Cách xử lý.** Bug được sửa. Phần còn lại thì etcd đổi tài liệu, và người dùng phải tự làm một trong hai:
+
+- Dùng *revision* của khóa làm fencing token.
+- Nếu dữ liệu nằm ngay trong etcd: gói việc ghi vào một transaction có điều kiện "khóa lock của tôi còn tồn tại". Jepsen thử cách này và thấy an toàn khi mọi thứ gói trong một transaction.
+
+**Áp vào hệ thống của bạn.** Với PostgreSQL, cách thứ hai tương đương với việc kiểm lock và ghi dữ liệu trong cùng transaction. Kể cả đang dùng Redisson hay ShedLock, thêm được lớp chặn cuối này thì nên thêm:
+
+```java
+@Transactional
+void saveResult(long facilityId, long token, Result r) {
+    int n = jdbc.sql("""
+            UPDATE credit_facility SET result = :r, fence_token = :t
+             WHERE id = :id AND fence_token <= :t""")
+        .param("r", r.json()).param("t", token).param("id", facilityId).update();
+    if (n == 0) throw new LostLockException(facilityId);   // có người mới hơn, dừng
+}
+```
+
+Rồi đếm `LostLockException`. Số này khác 0 nghĩa là bạn đã có những lần hai node cùng làm, trước đây không ai thấy.
+
+**Giới hạn.** Bản được thử là 3.4.3, năm 2020; bug cụ thể đã sửa, giới hạn về nguyên lý thì còn. Lease 2 giây là cố tình khắc nghiệt để lỗi lộ nhanh.
+
+**Case liên quan.** AWS DynamoDB 10/2025 là cùng một lỗi ở dạng khác, không có lock nào nhưng cũng tin vào một kết quả kiểm tra đã cũ: [bài 03, mục 7.1](03-failure-modes.md#71-aws-dynamodb-1920102025-kiểm-tra-xong-rồi-mới-ghi). Phần tranh luận Redlock có nguồn đầy đủ ở [Redis: Distributed lock](../redis/09-distributed-lock.md).
+
+---
+
+## 8. Câu hỏi Senior / Architect
 
 **Q1. Redis distributed lock có an toàn không?**
 Trả lời phải phân tách hai mục đích. Cho efficiency: đủ an toàn. Cho correctness: không, vì (a) không có fencing token, (b) TTL không sống sót qua GC pause, (c) replication bất đồng bộ có thể mất lock khi failover. Nêu được cả quan điểm của Kleppmann và phản biện của Antirez là điểm cộng.
@@ -283,13 +341,25 @@ Số đơn điệu tăng mỗi lần trao lock; storage từ chối ghi mang tok
 Có, và thường nên: (a) partition dữ liệu sao cho mỗi entity chỉ có một writer (Kafka partition + consumer group); (b) optimistic locking bằng version; (c) đẩy bất biến xuống DB constraint; (d) atomic conditional update. Câu trả lời tốt sẽ nêu rằng distributed lock thường là dấu hiệu của **ranh giới aggregate được vẽ sai**.
 
 **Q4. Vì sao ZooKeeper an toàn hơn Redis cho lock?**
-Ephemeral node gắn với session (không phải TTL cố định), quorum-based nên không mất khi một node chết, và cung cấp `zxid` làm fencing token. Nhưng vẫn không miễn nhiễm GC pause phía client — client phải tự kiểm tra trạng thái session, điều rất ít người làm.
+Ephemeral node gắn với session (vẫn có thời hạn, nhưng được heartbeat gia hạn), quorum-based nên không mất khi một node chết, và cung cấp `zxid` làm fencing token. Nhưng vẫn không miễn nhiễm GC pause phía client — client phải tự kiểm tra trạng thái session, điều rất ít người làm.
 
 **Q5. Job scheduled trong deployment nhiều replica — bạn xử lý sao?**
 Nêu bậc thang lựa chọn: ShedLock (đơn giản) → leader election (khi cần điều phối) → tách thành Kubernetes CronJob (sạch nhất về kiến trúc). Và nhấn mạnh: bất kể chọn gì, **job phải idempotent**, vì mọi cơ chế trên đều là efficiency lock.
 
 **Q6. Bạn phát hiện lock đôi khi hết hạn trước khi job xong. Làm gì?**
 Không phải tăng TTL. Trình tự: (1) làm job idempotent để double-execution không gây hại; (2) tìm nguyên nhân job chậm (GC, throttle, IO); (3) chia nhỏ job; (4) chuyển sang cơ chế không dựa TTL (advisory lock, ephemeral node); (5) TTL chỉ điều chỉnh sau khi hiểu phân phối thời gian chạy thật.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Jepsen, [etcd 3.4.3](https://jepsen.io/analyses/etcd-3.4.3), 30/01/2020
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html)
+- Salvatore Sanfilippo, [Is Redlock safe?](https://antirez.com/news/101)
+- Redisson, [Locks and synchronizers](https://redisson.pro/docs/data-and-services/locks-and-synchronizers/)
+- Redis, [DELEX](https://redis.io/docs/latest/commands/delex/), [SET](https://redis.io/docs/latest/commands/set/)
 
 ---
 

@@ -2,6 +2,9 @@
 
 > Bài quan trọng nhất về mặt thực hành trong domain tài chính. Mọi thứ ở bài 03 dẫn tới đây.
 
+!!! info "Phiên bản"
+    Đã rà lại ngày 2026-12-29 theo các tài liệu gốc ghi ở cuối bài. Header `Idempotency-Key` hiện vẫn là bản nháp của IETF (bản 07, 10/2025), chưa phải chuẩn.
+
 ## 1. Khái niệm
 
 ### 1.1. Định nghĩa chính xác
@@ -105,25 +108,27 @@ Hai request đồng thời (client timeout ở 3 s rồi retry ngay, request đ�
 
 ```sql
 CREATE TABLE idempotency_record (
-    idem_key       VARCHAR(128) PRIMARY KEY,
+    tenant_id      VARCHAR(64)  NOT NULL,
     endpoint       VARCHAR(100) NOT NULL,
+    idem_key       VARCHAR(255) NOT NULL,
     request_hash   VARCHAR(64)  NOT NULL,   -- phát hiện key bị tái dùng với payload khác
-    status         VARCHAR(20)  NOT NULL,   -- IN_PROGRESS | SUCCEEDED | FAILED
+    status         VARCHAR(20)  NOT NULL,   -- IN_PROGRESS | SUCCEEDED | FAILED_PERMANENT | FAILED_TRANSIENT | UNKNOWN
     response_code  INT,
     response_body  JSONB,
     resource_id    VARCHAR(64),             -- id giao dịch đã tạo
     created_at     TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     expires_at     TIMESTAMPTZ NOT NULL,
-    locked_until   TIMESTAMPTZ              -- chống IN_PROGRESS kẹt vĩnh viễn
+    locked_until   TIMESTAMPTZ,             -- chống IN_PROGRESS kẹt vĩnh viễn
+    PRIMARY KEY (tenant_id, endpoint, idem_key)   -- hai đối tác trùng key không ảnh hưởng nhau
 );
 ```
 
 Claim atomic bằng chính DB:
 
 ```sql
-INSERT INTO idempotency_record (idem_key, endpoint, request_hash, status, expires_at, locked_until)
-VALUES (:key, :ep, :hash, 'IN_PROGRESS', now() + interval '7 days', now() + interval '60 seconds')
-ON CONFLICT (idem_key) DO NOTHING
+INSERT INTO idempotency_record (tenant_id, endpoint, idem_key, request_hash, status, expires_at, locked_until)
+VALUES (:tenant, :ep, :key, :hash, 'IN_PROGRESS', now() + interval '7 days', now() + interval '60 seconds')
+ON CONFLICT (tenant_id, endpoint, idem_key) DO NOTHING
 RETURNING idem_key;
 ```
 
@@ -155,12 +160,15 @@ RETURNING idem_key;
 |---|---|---|
 | `SUCCEEDED` | Response gốc + `Idempotent-Replay: true` | Đây là mục tiêu chính |
 | `FAILED` (lỗi nghiệp vụ, ví dụ số dư không đủ) | Response lỗi gốc | Retry cũng vô ích |
-| `FAILED` (lỗi hạ tầng) | Cho phép claim lại | Cần phân biệt hai loại FAILED! |
+| `FAILED` (lỗi hạ tầng, **chắc chắn chưa có tác dụng**) | Cho phép claim lại | Ví dụ không kết nối được tới downstream |
+| `UNKNOWN` (timeout, đứt kết nối giữa chừng) | `409`, đưa vào hàng đợi xác minh | **Không** cho claim lại: tiền có thể đã đi. Xem [bài 12](12-case-study-payment-timeout.md) |
 | `IN_PROGRESS`, `locked_until` chưa hết | **`409` + `Retry-After`** | Không được chờ đồng bộ (giữ thread) |
 | `IN_PROGRESS`, `locked_until` đã hết | Nguy hiểm: worker cũ có thể vẫn sống (GC pause). Xem 2.5 | |
-| `request_hash` khác | **`422 Idempotency-Key-Reuse`** | Client dùng lại key cho payload khác — lỗi nghiêm trọng phía client |
+| `request_hash` khác | **`422`** | Client dùng lại key cho payload khác — lỗi nghiêm trọng phía client |
 
-**Điểm tinh tế về `FAILED`:** phải phân biệt *deterministic failure* (số dư không đủ, sai định dạng → retry vô nghĩa, replay lỗi cũ) và *transient failure* (downstream timeout → nên cho phép thử lại). Gộp chung hai loại này là lỗi thiết kế: hoặc bạn chặn vĩnh viễn một giao dịch đáng lẽ thành công, hoặc bạn cho retry một giao dịch chắc chắn hỏng.
+**Điểm tinh tế về `FAILED`:** phải phân biệt *deterministic failure* (số dư không đủ, sai định dạng → retry vô nghĩa, replay lỗi cũ), *transient failure* (không kết nối được, chắc chắn chưa có gì xảy ra → cho thử lại) và *không biết* (downstream timeout → phải xác minh trước). Gộp chung các loại này là lỗi thiết kế: hoặc bạn chặn vĩnh viễn một giao dịch đáng lẽ thành công, hoặc tệ hơn, bạn chạy lại một giao dịch đã thành công.
+
+**Mã trạng thái** ở bảng trên theo bản nháp IETF: `409` khi request gốc còn đang chạy, `422` khi key bị dùng lại với nội dung khác. Stripe chọn hơi khác: họ lưu cả mã lỗi lẫn body của lần đầu, và trả lại y nguyên, **kể cả lỗi 500**. Với Stripe, muốn thử lại thật sự sau lỗi thì client phải đổi key. Không cách nào sai; điều quan trọng là ghi rõ trong tài liệu API.
 
 ### 2.4. Vấn đề transaction boundary trong Spring — chỗ hay sai
 
@@ -188,7 +196,7 @@ public class IdempotentExecutor {
                 throw new IdempotencyKeyReuseException(key);
             return switch (r.getStatus()) {
                 case SUCCEEDED, FAILED_PERMANENT -> IdemResult.replay(r);
-                case IN_PROGRESS -> throw new RequestInProgressException(key);
+                case IN_PROGRESS, UNKNOWN -> throw new RequestInProgressException(key);
                 case FAILED_TRANSIENT -> retryClaim(key, endpoint, requestHash, lockFor, business);
             };
         }
@@ -201,13 +209,18 @@ public class IdempotentExecutor {
         } catch (BusinessRuleException e) {          // lỗi xác định
             requiresNew.executeWithoutResult(s -> repo.markFailedPermanent(key, e));
             throw e;
-        } catch (Exception e) {                      // lỗi hạ tầng → UNKNOWN
+        } catch (NotExecutedException e) {           // chắc chắn chưa có tác dụng gì
             requiresNew.executeWithoutResult(s -> repo.markFailedTransient(key, e));
             throw e;
+        } catch (Exception e) {                      // còn lại: KHÔNG BIẾT
+            requiresNew.executeWithoutResult(s -> repo.markUnknown(key, e));
+            throw e;                                 // job xác minh sẽ quyết định, không phải client
         }
     }
 }
 ```
+
+`NotExecutedException` là exception của bạn, chỉ ném khi chứng minh được (ví dụ `ConnectException` ở lần gọi duy nhất). Nghi ngờ thì để rơi xuống nhánh cuối. Code rút gọn: tham số tenant được lược đi, và nhánh `retryClaim` phải dùng `UPDATE ... WHERE status = 'FAILED_TRANSIENT'` để chỉ một request thắng.
 
 **Ba điểm phải nhớ:**
 
@@ -228,12 +241,12 @@ public class IdempotentExecutor {
 | | PostgreSQL | Redis |
 |---|---|---|
 | Atomic claim | `INSERT ... ON CONFLICT` | `SET key val NX PX ttl` |
-| Bền vững | **Có** (WAL, fsync) | Có điều kiện (AOF `everysec` → mất ≤1s; RDB → mất nhiều hơn) |
+| Bền vững | **Có** (WAL, fsync) | Có điều kiện (AOF `everysec` → mất khoảng 1 giây cuối; RDB → mất nhiều hơn) |
 | Cùng transaction với nghiệp vụ | **Được** (nếu cùng DB) | Không bao giờ |
 | Lưu response lớn | Tốt (JSONB) | Tốn RAM |
 | TTL tự động | Cần job dọn / partition | **Tự động** |
-| Latency | ~1 ms | ~0.2 ms |
-| Failover | Không mất | **Redis Sentinel/Cluster: replication bất đồng bộ → có thể mất key khi failover** |
+| Latency | Thấp, gồm một lần fsync | Thấp hơn |
+| Failover | Không mất nếu replication đồng bộ; async thì **có thể mất** | **Redis Sentinel/Cluster: replication bất đồng bộ → có thể mất key khi failover** |
 
 **Quan điểm của tôi:** với giao dịch tiền, dùng **PostgreSQL** làm nguồn sự thật cho idempotency. Điểm quyết định không phải latency mà là: (a) có thể atomic với nghiệp vụ, (b) không mất khi failover. Redis phù hợp làm **tầng lọc nhanh phía trước** (giảm tải DB cho các request replay), nhưng quyết định cuối cùng vẫn ở DB.
 
@@ -270,7 +283,7 @@ Content-Type: application/json
 ```
 
 Phản hồi lần 1: `201 Created` + `{ "disbursementId": "DSB-2026-0001", "status": "PROCESSING" }`
-Phản hồi lần 2 (cùng key): `200 OK` + **cùng body** + header `Idempotent-Replay: true`
+Phản hồi lần 2 (cùng key): **cùng mã `201`, cùng body** + header `Idempotent-Replay: true`
 
 Chú ý `status: PROCESSING` — không phải `SUCCESS`. Vì thời điểm này ta chưa biết bank đã hạch toán chưa. Đây là mô hình hóa trạng thái UNKNOWN một cách tường minh (bài 12).
 
@@ -305,7 +318,7 @@ Truy vấn là **read-only** → tự nhiên idempotent → retry thoải mái. 
 | Kafka idempotent producer | 0 | Trùng do retry mạng | Không áp dụng | Luôn bật |
 | Inbox pattern | +1 INSERT | Trùng do at-least-once | Không áp dụng | Mọi consumer có side effect |
 
-**Chi phí lưu trữ:** với 1 triệu giao dịch/ngày và TTL 7 ngày, bảng idempotency có 7 triệu dòng. Không lớn, nhưng phải: (a) partition theo ngày để `DROP PARTITION` thay vì `DELETE` (tránh bloat và autovacuum nặng), (b) không index thừa, (c) không lưu response body quá lớn.
+**Chi phí lưu trữ:** với 1 triệu giao dịch/ngày và TTL 7 ngày, bảng idempotency có 7 triệu dòng. Không lớn, nhưng phải: (a) dọn định kỳ. Cẩn thận với partition theo ngày: PostgreSQL bắt khóa chính chứa cột partition, nên key gửi lại sau nửa đêm rơi vào partition khác và **không bị chặn** ([bài 10](10-partitioning.md), mục 2.6). An toàn hơn là `DELETE` theo lô nhỏ, hoặc partition theo hash của key, (b) không index thừa, (c) không lưu response body quá lớn.
 
 ---
 
@@ -316,9 +329,9 @@ Truy vấn là **read-only** → tự nhiên idempotent → retry thoải mái. 
 3. **Lưu và replay response gốc**, kèm header cho client biết đây là replay.
 4. **Phân biệt FAILED tạm thời và FAILED vĩnh viễn.**
 5. **Kiểm tra `request_hash`** để bắt lỗi client tái dùng key với payload khác — đây là bug phía client mà bạn phải phát hiện hộ họ, nếu không bạn sẽ trả nhầm response.
-6. **TTL ≥ cửa sổ retry dài nhất của đối tác.** Hỏi rõ trong hợp đồng tích hợp. Nhiều core banking retry sau 24 giờ.
+6. **TTL ≥ cửa sổ retry dài nhất của đối tác.** Hỏi rõ trong hợp đồng tích hợp. Đừng đoán: có đối tác gửi lại theo lô vào hôm sau.
 7. **Idempotency key phải xuất hiện trong log và trace** (`MDC`, span attribute). Khi có sự cố, đây là thứ đầu tiên ops cần để lần theo.
-8. **Partition bảng idempotency theo ngày**, dọn bằng `DROP PARTITION`.
+8. **Dọn bảng idempotency đều đặn theo lô nhỏ.** Không partition theo ngày nếu ngày không nằm trong key.
 9. **Đối soát bằng nguồn sự thật nghiệp vụ**, không chỉ bằng TTL, khi xử lý `IN_PROGRESS` kẹt.
 10. **Ghi vào tài liệu API:** key format, TTL, hành vi khi replay, hành vi khi `IN_PROGRESS`. Nếu đối tác không biết bạn hỗ trợ idempotency, họ sẽ không gửi key.
 
@@ -348,7 +361,51 @@ Truy vấn là **read-only** → tự nhiên idempotent → retry thoải mái. 
 
 ---
 
-## 7. Câu hỏi Senior / Architect
+## 7. Case production
+
+### Stripe: một header cho mọi lệnh ghi
+
+**Bối cảnh.** Khách hàng của Stripe gọi API trừ tiền qua Internet. Stripe chia lỗi mạng làm ba: không kết nối được, đứt giữa lúc server đang làm, và làm xong nhưng câu trả lời không về. Ở hai trường hợp sau, client không thể biết tiền đã bị trừ chưa.
+
+**Thiết kế.** Client sinh một khóa ngẫu nhiên cho mỗi *ý định*, gửi trong header `Idempotency-Key`, và gửi lại đúng khóa đó khi thử lại. Server ghép khóa với kết quả đã có:
+
+- Chưa thấy khóa bao giờ: xử lý bình thường.
+- Lần trước dở dang: làm tiếp, hoặc làm lại từ đầu nếu transaction đã rollback sạch.
+- Lần trước đã xong: trả lại kết quả đã lưu.
+
+Thư viện client của họ tự retry, với backoff tăng dần và jitter, dùng lại đúng khóa.
+
+**Những chi tiết đáng chép lại**, lấy từ tài liệu API v1:
+
+| Quyết định | Stripe chọn |
+|---|---|
+| Lưu gì | Mã trạng thái và body của lần đầu, kể cả lỗi 500 |
+| Bắt đầu lưu khi nào | Sau khi endpoint bắt đầu chạy. Sai tham số hoặc đụng request đang chạy thì không lưu, thử lại được |
+| Cùng khóa, khác tham số | Báo lỗi |
+| Giữ bao lâu | Ít nhất 24 giờ. Sau đó khóa bị xóa, gửi lại là request **mới** |
+| Khóa | Tối đa 255 ký tự, không chứa dữ liệu nhạy cảm |
+
+**Áp vào hệ thống của bạn.** Bốn kiểm tra, mỗi cái viết được thành integration test:
+
+1. Hai request cùng khóa gửi **song song**: đúng một bút toán, request kia nhận `409` hoặc kết quả gốc.
+2. Gửi lại sau khi xong: cùng mã, cùng body.
+3. Cùng khóa, khác số tiền: `422`.
+4. Giết process giữa `business.get()` và `markSucceeded`: bản ghi kẹt được job xác minh xử lý, không sinh bút toán thứ hai.
+
+Trên production, đếm bản ghi kẹt:
+
+```sql
+SELECT status, count(*), min(created_at) AS cu_nhat
+  FROM idempotency_record
+ WHERE status IN ('IN_PROGRESS', 'UNKNOWN') AND locked_until < now()
+ GROUP BY status;
+```
+
+**Giới hạn.** Đây là bài giới thiệu thiết kế, không phải postmortem; Stripe không nêu sự cố hay số liệu. Khóa của Stripe chỉ che được đoạn từ client tới Stripe.
+
+---
+
+## 8. Câu hỏi Senior / Architect
 
 **Q1. Thiết kế idempotency cho API chuyển tiền.**
 Khung trả lời: (a) client sinh key, gửi qua header; (b) claim atomic bằng `INSERT ON CONFLICT` với `IN_PROGRESS`; (c) nghiệp vụ, lý tưởng là commit cùng transaction với việc đánh dấu `SUCCEEDED`; (d) lưu response, replay khi gặp lại; (e) kiểm tra request hash; (f) TTL theo cửa sổ retry của đối tác; (g) xử lý `IN_PROGRESS` bằng `409 + Retry-After`; (h) đối soát cho các bản ghi kẹt. Nếu ứng viên không nhắc tới bước (b) atomic hoặc bước (d) replay, họ chưa từng vận hành thứ này.
@@ -367,6 +424,16 @@ Có: thao tác read-only không tốn phí; thao tác mà trùng lặp là vô h
 
 **Q6. Idempotency có giải quyết được vấn đề timeout khi gọi bank không?**
 Chỉ một nửa. Nó cho phép bạn **retry an toàn** — nếu bank có hỗ trợ idempotency key. Nếu bank không hỗ trợ (rất thường gặp với core banking cũ), bạn không được retry; bạn phải dùng **query API + reconciliation**. Đây là điểm chuyển sang bài 12.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Stripe, [Designing robust and predictable APIs with idempotency](https://stripe.com/blog/idempotency)
+- Stripe API v1, [Idempotent requests](https://docs.stripe.com/api/idempotent_requests)
+- IETF, [The Idempotency-Key HTTP Header Field, draft-07](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header-07), 15/10/2025
 
 ---
 

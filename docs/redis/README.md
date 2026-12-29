@@ -33,9 +33,10 @@ Giả định người đọc: backend engineer đã dùng Redis ở mức cache
 | 12 | [12-transaction-lua-function.md](12-transaction-lua-function.md) | MULTI/EXEC không phải transaction, WATCH/CAS, Lua atomicity, Function |
 | 13 | [13-java-client-spring-data.md](13-java-client-spring-data.md) | Lettuce vs Jedis vs Redisson, connection model, timeout, serialization |
 | 14 | [14-observability-ops.md](14-observability-ops.md) | INFO metrics phải alert, latency monitor, bigkeys, hot key, capacity |
-| 15 | [15-production-failure-modes.md](15-production-failure-modes.md) | 12 sự cố kinh điển và cách phòng ngừa |
+| 15 | [15-production-failure-modes.md](15-production-failure-modes.md) | 5 sự cố có thật đặt cạnh nhau, 12 kịch bản minh hoạ, checklist |
 | 16 | [16-architecture-decision.md](16-architecture-decision.md) | Sizing, topology selection, khi nào KHÔNG dùng Redis, alternatives |
 | 17 | [17-interview-senior-architect.md](17-interview-senior-architect.md) | Câu hỏi phỏng vấn + khung trả lời |
+| 18 | [18-lab.md](18-lab.md) | 8 thí nghiệm chạy được: mất dữ liệu, lock đôi, đầy bộ nhớ, stampede |
 
 ---
 
@@ -43,9 +44,24 @@ Giả định người đọc: backend engineer đã dùng Redis ở mức cache
 
 - **Đọc tuần tự 01 → 07.** Đây là phần "internals". Không hiểu phần này thì mọi pattern ở phần sau chỉ là copy-paste.
 - **08 → 13 là phần pattern**, có thể đọc theo nhu cầu.
+- **18 là lab**, mỗi thí nghiệm dưới vài phút. Đọc bài nào thì chạy lab của bài đó.
 - **14 → 16 là phần ops/kiến trúc**, đọc trước khi bạn ký vào một design doc.
 - Mỗi file có mục **"Bẫy production"** và **"Câu hỏi tự kiểm tra"**. Nếu trả lời được hết phần tự kiểm tra, bạn ở mức senior vững về Redis.
 
+## Case production trong bộ này
+
+| Tổ chức | Bài học một dòng | Bài |
+|---|---|---|
+| Twilio, 2013 | Khởi động lại sai cấu hình, số dư về 0 | [04](04-persistence-durability.md#7-case-production) |
+| Facebook, 2013 | Muốn ghi cache phải có vé còn hiệu lực | [08](08-caching-patterns.md#7-case-production) |
+| Kleppmann và antirez, 2016 | Lock nào cũng hết hạn; storage phải tự kiểm tra | [09](09-distributed-lock.md#7-case-production) |
+| Figma, 2017 và Stripe | Chọn và vận hành rate limiter | [10](10-rate-limiting-va-counter.md#7-case-production) |
+| Grab, 2019 | Một replica chết, client tự làm hỏng cả pipeline | [07](07-ha-sentinel-va-cluster.md#f-case-production) |
+| GitLab, 2022 | TTL quá dài làm Redis giật theo nhịp | [03](03-memory-eviction-expiration.md#7-case-production) |
+| OpenAI, 2023 | Kiểm tra dữ liệu cache có đúng chủ không | [13](13-java-client-spring-data.md#6-case-production) |
+
 ## Phiên bản tham chiếu
 
-Nội dung viết theo Redis 7.x (OSS). Những chỗ khác biệt đáng kể với 6.x sẽ được ghi chú. Lưu ý licensing: từ Redis 7.4 chuyển sang RSALv2/SSPL, dẫn tới fork **Valkey** (Linux Foundation); từ Redis 8.0 có thêm lựa chọn AGPLv3. Về mặt kỹ thuật, internals của Valkey gần như tương đương ở thời điểm fork, nên toàn bộ series vẫn áp dụng được cho Valkey.
+Đối chiếu với **Redis 8.10.3**, Lettuce 7.8, Jedis 8.0, Spring Data Redis 4.2 (Spring Boot 4.2), tháng 12/2026. Lệnh nào mới có từ bản 8.x đều ghi rõ phiên bản, kèm cách làm cho bản cũ.
+
+**Về Valkey.** Từ 7.4 Redis đổi giấy phép, dẫn tới bản tách **Valkey** (Linux Foundation); từ 8.0 Redis có thêm lựa chọn AGPLv3. Phần nguyên lý trong bộ này đúng cho cả hai. Phần **lệnh mới, cấu hình và số đo thì không mặc nhiên đúng cho Valkey**, vì hai bên đã phát triển riêng từ sau 7.2. So sánh ngắn ở [bài 16](16-architecture-decision.md).

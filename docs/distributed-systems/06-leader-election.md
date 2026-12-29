@@ -1,5 +1,8 @@
 # 06 — Leader Election
 
+!!! info "Phiên bản"
+    Đã rà lại ngày 2026-12-29 theo các tài liệu gốc ghi ở cuối bài. Tham số Kubernetes lấy từ `kube-controller-manager`; thư viện bạn dùng có thể đặt khác.
+
 ## 1. Khái niệm
 
 ### 1.1. Vì sao cần leader
@@ -55,6 +58,7 @@ Hai tham số và ràng buộc giữa chúng:
 
 - `leaseDuration` (15 s) — thời gian một leader giữ quyền mà không cần gia hạn
 - `renewInterval` (5 s) — nhịp gia hạn
+- `renewDeadline` — gia hạn thất bại quá lâu thì leader **tự bỏ quyền**. Phải **nhỏ hơn** `leaseDuration`, để người cũ dừng trước khi người mới lên
 
 **Ràng buộc:** `renewInterval` phải đủ nhỏ để chịu được vài lần gia hạn thất bại: `leaseDuration ≥ 3 × renewInterval` là quy tắc thường dùng. Kubernetes mặc định: `leaseDuration=15s`, `renewDeadline=10s`, `retryPeriod=2s`.
 
@@ -77,7 +81,7 @@ private final AtomicReference<String> leaderTerm = new AtomicReference<>(null);
 
 @EventListener(OnGrantedEvent.class)
 public void onGranted(OnGrantedEvent e) {
-    leaderTerm.set(e.getRole());     // hoặc fencing token / term number
+    leaderTerm.set(UUID.randomUUID().toString());   // chỉ để đánh dấu; KHÔNG phải fencing token
     executor.submit(this::runLoop);
 }
 
@@ -107,34 +111,38 @@ Trong thực tế, (2) là cách phổ biến và đủ dùng. (1) là cách đ�
 | Công cụ | Nền tảng | Khi nào dùng |
 |---|---|---|
 | **ShedLock** | JDBC / Mongo / Redis | Chỉ cần "job chạy một lần". Không phải leader election thật (mỗi lần chạy tranh lock riêng), nhưng thường là thứ bạn thật sự cần |
-| **Spring Integration `LeaderInitiator`** | ZooKeeper / Hazelcast / etcd / JDBC | Cần vai trò leader dài hạn, có event granted/revoked |
+| **Spring Integration `LockRegistryLeaderInitiator`** | Một `LockRegistry`: JDBC, Redis, ZooKeeper... | Cần vai trò leader dài hạn, có event granted/revoked |
 | **Kubernetes `Lease` (coordination.k8s.io)** | etcd qua API server | Ứng dụng chạy trên k8s, không muốn thêm hạ tầng. Dùng `Fabric8`/`kubernetes-client` leader election |
 | **Apache Curator `LeaderLatch`/`LeaderSelector`** | ZooKeeper | Đã có ZK trong hệ thống |
 | **Raft nhúng** (Atomix, JGroups Raft) | Tự quản | Hiếm khi đáng — vận hành một cụm consensus tự viết là gánh nặng lớn |
 
-**Lời khuyên thực dụng:** với 90% trường hợp trong ứng dụng doanh nghiệp, câu trả lời đúng là **ShedLock hoặc Kubernetes CronJob**, không phải leader election. Chỉ dùng leader election khi bạn thực sự cần một vai trò *thường trực* (ví dụ: một node giữ kết nối duy nhất tới hệ thống đối tác chỉ cho phép một session).
+**Lời khuyên thực dụng:** với phần lớn ứng dụng doanh nghiệp, câu trả lời đúng là **ShedLock hoặc Kubernetes CronJob**, không phải leader election. Chỉ dùng leader election khi bạn thực sự cần một vai trò *thường trực* (ví dụ: một node giữ kết nối duy nhất tới hệ thống đối tác chỉ cho phép một session).
 
 ### 2.5. Split brain trong leader election
 
 Đã nói ở bài 03. Ở đây thêm một điểm quan trọng: **nhóm thiểu số phải tự dừng.**
 
-Với etcd/ZK, node bị partition khỏi quorum sẽ **không gia hạn được lease** → thư viện client phát sinh sự kiện revoked. Nhưng nếu bạn tự cài leader election trên một DB đơn (ví dụ bảng `leader_election` trong PostgreSQL), thì node bị partition khỏi DB không nhận được tín hiệu gì — nó chỉ thấy lỗi kết nối. **Bạn phải tự quyết định: không gia hạn được lease trong X giây ⇒ tự coi mình mất quyền.** Đây là logic phải viết tay và rất hay bị quên.
+Với etcd/ZK, node bị partition khỏi quorum sẽ **không gia hạn được lease** → thư viện client phát sinh sự kiện revoked. Nhưng nếu bạn tự cài leader election trên một DB đơn (ví dụ bảng `leader_election` trong PostgreSQL), thì node bị partition khỏi DB không nhận được tín hiệu gì — nó chỉ thấy lỗi kết nối. **Bạn phải tự quyết định: không gia hạn được lease trong X giây ⇒ tự coi mình mất quyền, với X nhỏ hơn `leaseDuration`.** Đây là logic phải viết tay và rất hay bị quên.
 
 ```java
-// Trong vòng gia hạn
+// Trong vòng gia hạn. Ví dụ: leaseDuration = 15s, renewDeadline = 10s
+long startedAt = System.nanoTime();
 try {
     boolean renewed = repo.renewLease(nodeId, leaseDuration);
-    if (renewed) lastSuccessfulRenew = System.nanoTime();
+    if (renewed) lastSuccessfulRenew = startedAt;   // lấy lúc BẮT ĐẦU gửi, không phải lúc nhận trả lời
     else stepDown("lease bị node khác chiếm");
 } catch (Exception e) {
     if (Duration.ofNanos(System.nanoTime() - lastSuccessfulRenew)
-                .compareTo(leaseDuration) > 0) {
-        stepDown("không gia hạn được lease trong quá thời hạn");   // BẮT BUỘC
+                .compareTo(renewDeadline) > 0) {            // KHÔNG chờ tới leaseDuration
+        stepDown("không gia hạn được lease");               // BẮT BUỘC
     }
 }
 ```
 
-Chú ý dùng `nanoTime()` chứ không phải wall clock (bài 03).
+Hai chi tiết dễ sai:
+
+- Câu gọi `renewLease` phải có timeout ngắn. Nếu nó treo 30 giây thì đoạn kiểm tra bên dưới không bao giờ được chạy.
+- Dùng `nanoTime()` chứ không phải wall clock (bài 03).
 
 ---
 
@@ -178,11 +186,13 @@ Không cần leader election — dùng Kafka consumer group. Kafka **đã** làm
 |---|---|---|---|---|---|
 | ShedLock (JDBC) | Không (dùng DB sẵn có) | Không áp dụng (mỗi lần chạy tranh lại) | Không | **Rất thấp** | Ưu tiên cho scheduled job |
 | K8s CronJob riêng | Không | Không áp dụng | Không | Rất thấp | Sạch nhất về kiến trúc |
-| K8s Lease API | Không (dùng etcd của cluster) | ~15 s | Có (`resourceVersion`) | Thấp | Tốt cho ứng dụng đã ở k8s |
+| K8s Lease API | Không (dùng etcd của cluster) | ~15 s | **Không** cho dữ liệu của bạn, xem dưới | Thấp | Tốt cho ứng dụng đã ở k8s |
 | Spring Integration + ZK | **Cụm ZK** | ~sessionTimeout | Có (zxid) | Trung bình | Chỉ khi đã có ZK |
 | etcd trực tiếp | **Cụm etcd** | ~lease | Có (revision) | Trung bình | — |
 | Raft nhúng | Tự quản | Nhanh (~election timeout) | Có (term) | **Cao** | Hiếm khi đáng |
 | Bảng leader trong DB tự cài | Không | Tùy cấu hình | Tự làm | Trung bình | Dễ sai ở phần step-down |
+
+Về cột Fencing của K8s Lease: `resourceVersion` chỉ bảo đảm hai node không ghi đè nhau **trên chính object Lease**. Tài liệu trong mã nguồn client-go nói thẳng rằng cách làm này không bảo đảm chỉ có một client hành động như leader. Muốn có fencing, bạn phải lấy một số tăng dần (ví dụ `leaseTransitions`) và cho database của mình kiểm tra số đó ở mỗi lần ghi.
 
 ---
 
@@ -192,7 +202,7 @@ Không cần leader election — dùng Kafka consumer group. Kafka **đã** làm
 2. **Luôn xử lý sự kiện mất quyền, và xử lý bằng cách dừng công việc**, không phải chỉ ghi log.
 3. **Công việc của leader vẫn phải idempotent.** Đây là lưới an toàn duy nhất chống GC pause.
 4. **Dùng `nanoTime()` để đo lease**, không dùng wall clock.
-5. **Tự step-down khi không gia hạn được lease**, kể cả khi không nhận được tín hiệu bị tước quyền.
+5. **Tự step-down khi không gia hạn được lease**, trước khi lease hết hạn, kể cả khi không nhận được tín hiệu bị tước quyền.
 6. **`leaseDuration ≥ 3 × renewInterval`.**
 7. **Đo và cảnh báo:** số lần đổi leader trong ngày (leader flapping là dấu hiệu mạng/GC có vấn đề), thời gian không có leader.
 8. **Không đặt logic nghiệp vụ quan trọng phụ thuộc vào "chỉ có một leader"** nếu bạn không có fencing. Đặt nó vào DB constraint.
@@ -217,7 +227,47 @@ Không cần leader election — dùng Kafka consumer group. Kafka **đã** làm
 
 ---
 
-## 7. Câu hỏi Senior / Architect
+## 7. Case production
+
+### Cloudflare, 02/11/2020: switch hỏng sáu phút, sự cố sáu tiếng rưỡi
+
+**Bối cảnh.** Control plane của Cloudflare (API và dashboard) dùng etcd ba node để điều phối, và mỗi cụm database có một primary, một replica đồng bộ cùng vài replica bất đồng bộ. Hệ quản lý cụm database dựa vào etcd để biết ai đang là primary.
+
+**Triệu chứng.** 14:43 UTC, một switch hỏng *một phần*: vẫn giữ kết nối ở tầng điều khiển nhưng làm rơi một phần gói tin. Sáu phút sau nó tự khỏi. API thì có lúc chỉ còn 75% request thành công, dashboard chậm tới 80 lần, và mọi thứ kéo dài 6 giờ 33 phút.
+
+**Cơ chế.** Có ba bước nối nhau.
+
+1. *etcd không giữ được leader.* Node 1 mất liên lạc với node 3 (leader) nhưng vẫn nói chuyện được với node 2, còn node 2 và 3 vẫn thấy nhau. Node 1 tưởng leader chết nên liên tục đòi bầu lại. Raft dừng ghi trong lúc bầu, nên cụm thành chỉ đọc.
+2. *Failover không cần thiết.* Hai cụm database không báo được với etcd rằng primary của mình vẫn khỏe. Hệ quản lý đưa replica đồng bộ lên thay. Việc này trơn tru và không mất dữ liệu.
+3. *Hậu quả của việc failover.* Một lỗi trong hệ quản lý bắt **mọi replica phải dựng lại** sau khi đổi primary. Database xác thực vốn dựa nhiều vào replica để đọc. Không còn replica, primary mới gánh hết và quá tải, trong nhiều giờ chờ dựng lại.
+
+Không thành phần nào chết hẳn. Mỗi thành phần đều có dự phòng.
+
+**Đây là lỗi loại nào.** Cloudflare gọi nó là Byzantine. Sau khi đăng bài, họ thêm ghi chú: cộng đồng chỉ ra rằng gọi là **omission fault** (mất message) thì đúng hơn, và không cần thuật toán chịu lỗi Byzantine để chống. Heidi Howard và Ittai Abraham phân tích tiếp: Raft như trong paper gốc không bảo đảm giữ được leader khi mạng đứt một phần; cần thêm hai cơ chế:
+
+- **PreVote:** hỏi thử xem có thắng cử được không, rồi mới tăng term. Node bị cô lập một phần không lật được leader nữa.
+- **CheckQuorum:** leader không còn liên lạc được với đa số thì tự xuống.
+
+**Cách xử lý.** Cloudflare giảm tải cho primary, chuyển tay các truy vấn đọc sang replica ở data center thứ hai, sửa lỗi bắt dựng lại replica, và chỉnh cho failover tự động bớt vội.
+
+**Áp vào hệ thống của bạn.**
+
+- etcd bật `--pre-vote` theo mặc định trong tài liệu 3.6. Bản cũ hơn thì tự kiểm: `ps aux | grep etcd`.
+- Cảnh báo khi leader đổi liên tục, vì đó là dấu hiệu sớm nhất của mạng chập chờn:
+
+```promql
+increase(etcd_server_leader_changes_seen_total[1h]) > 3
+```
+
+- Với Patroni hoặc hệ failover tự động khác, trả lời bằng cách thử thật: *etcd chỉ đọc trong sáu phút thì database của tôi làm gì?* Rồi: *sau khi đổi primary, bao lâu thì đủ replica trở lại, và primary một mình gánh nổi tải đọc không?*
+
+**Giới hạn.** Cấu hình etcd lúc đó không được nêu, nên không biết PreVote có đang bật hay không.
+
+**Case liên quan.** Failover database chuyển nhầm hoặc không chuyển: [GitHub 2018 và GoCardless 2017](../database-internals/05-phan-tan/05-02-failover.md).
+
+---
+
+## 8. Câu hỏi Senior / Architect
 
 **Q1. Phân biệt leader election và distributed lock.**
 Đã nêu ở 1.2. Điểm cần nhấn: khác biệt quan trọng nhất là *nghĩa vụ khi mất quyền*. Lock mất → thử lại. Leader mất → phải dừng ngay.
@@ -236,6 +286,19 @@ Vì consumer group protocol đã làm: group coordinator gán mỗi partition ch
 
 **Q6. Có bao nhiêu leader là quá nhiều?**
 Nếu mọi vai trò trong hệ thống đều cần leader riêng, bạn đã tạo ra một hệ thống có nhiều điểm đơn lẻ ẩn. Hướng tốt hơn là **partition**: chia công việc thành N shard, mỗi shard có owner riêng — nó cho bạn cả tính duy nhất lẫn khả năng scale ngang. Đây chính là mô hình của Kafka partition và của bài 10.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Cloudflare, [A Byzantine failure in the real world](https://blog.cloudflare.com/a-byzantine-failure-in-the-real-world/), 11/2020
+- Heidi Howard, Ittai Abraham, [Raft does not Guarantee Liveness in the face of Network Faults](https://decentralizedthoughts.github.io/2020-12-12-raft-liveness-full-omission/), 12/2020
+- etcd 3.6, [Configuration options](https://etcd.io/docs/v3.6/op-guide/configuration/) (`--pre-vote`)
+- Kubernetes, [client-go leaderelection.go](https://github.com/kubernetes/client-go/blob/master/tools/leaderelection/leaderelection.go) (ghi chú về fencing và lệch đồng hồ)
+- Kubernetes, [kube-controller-manager](https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/) (15 s / 10 s / 2 s)
+- Spring Integration, [Leadership Event Handling](https://docs.spring.io/spring-integration/reference/leadership-event-handling.html)
 
 ---
 

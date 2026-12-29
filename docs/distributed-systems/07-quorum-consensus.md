@@ -1,5 +1,8 @@
 # 07 — Quorum & Consensus
 
+!!! info "Phiên bản"
+    Đã rà lại ngày 2026-12-29 theo các tài liệu gốc ghi ở cuối bài. Phần Kafka theo bản 4.4; phần Raft theo paper gốc.
+
 ## 1. Khái niệm
 
 ### 1.1. Quorum ≠ Consensus
@@ -76,7 +79,7 @@ Kafka **không** dùng majority quorum. Nó dùng **ISR (In-Sync Replicas)**:
 - `acks=all` ⇒ chờ **tất cả replica trong ISR**, không phải đa số.
 - Nếu một follower tụt lại, nó **bị loại khỏi ISR**, và ghi tiếp tục với ISR nhỏ hơn.
 
-**Hệ quả quan trọng:** với RF=3, ISR có thể co về 1 (chỉ còn leader). `acks=all` khi đó hiệu quả bằng `acks=1`. Leader chết ⇒ **mất dữ liệu**, âm thầm.
+**Hệ quả quan trọng:** với RF=3, ISR có thể co về 1 (chỉ còn leader). `acks=all` khi đó hiệu quả bằng `acks=1`. Leader hỏng đĩa ⇒ **mất dữ liệu**, âm thầm. `min.insync.replicas` mặc định là **1**, nên cấu hình mặc định cho phép đúng chuyện này.
 
 `min.insync.replicas=2` khiến producer nhận `NotEnoughReplicasException` thay vì ghi thành công vào một replica duy nhất. Đây là chuyển đổi có chủ đích: **từ mất dữ liệu im lặng sang không khả dụng ồn ào**. Trong hệ tài chính, luôn chọn vế sau.
 
@@ -88,11 +91,13 @@ Kafka **không** dùng majority quorum. Nó dùng **ISR (In-Sync Replicas)**:
 | Chịu f lỗi cần | 2f+1 node | f+1 node |
 | Latency | Bị chi phối bởi replica **trung vị** | Bị chi phối bởi replica **chậm nhất trong ISR** |
 | Node chậm | Không ảnh hưởng (đa số đã đủ) | Kéo chậm mọi ghi cho tới khi bị loại ISR |
-| Độ bền với N=3 | Chịu 1 lỗi | Chịu 2 lỗi (nếu ISR đầy) |
+| Độ bền với N=3 | Chịu 1 lỗi | Dữ liệu đã ghi đủ ISR còn nguyên sau 2 lỗi; nhưng với `min.insync=2` thì chỉ **ghi tiếp** được sau 1 lỗi |
 
 Kafka chọn ISR vì nó cho **độ bền cao hơn với ít node hơn**, đổi lại nhạy cảm với replica chậm. Đó là đánh đổi hợp lý cho một hệ thống log throughput cao.
 
-**`unclean.leader.election.enable`:** nếu `true`, khi mọi ISR chết, Kafka cho phép một replica ngoài ISR lên leader ⇒ **mất dữ liệu đã ack**, nhưng topic khả dụng trở lại. Với dữ liệu tài chính: đặt `false`. Đây là lựa chọn C-over-A tường minh (bài 08).
+**ELR (Eligible Leader Replicas).** Từ Kafka 4.1, cụm tạo mới bật sẵn cơ chế này. Controller nhớ những replica đã rời ISR nhưng chắc chắn còn đủ dữ liệu, và ưu tiên bầu chúng khi ISR trống. Nó giảm số lần phải chọn giữa "chờ" và "mất dữ liệu", không thay cho `min.insync.replicas=2`.
+
+**`unclean.leader.election.enable`:** nếu `true`, khi mọi ISR chết, Kafka cho phép một replica ngoài ISR lên leader ⇒ **mất dữ liệu đã ack**, nhưng topic khả dụng trở lại. Với dữ liệu tài chính: giữ `false` (đã là mặc định từ 0.11). Đây là lựa chọn C-over-A tường minh (bài 08).
 
 ### 2.3. Raft
 
@@ -117,7 +122,7 @@ Raft được thiết kế để **dễ hiểu**, và nó đã thành công ở 
 - Leader **không bao giờ ghi đè hay xóa** entry của mình, chỉ append.
 - Leader mới **không được commit entry của term cũ chỉ bằng cách đếm replica** — nó phải commit một entry của term hiện tại trước. Chi tiết tinh tế này (Figure 8 trong paper) là chỗ nhiều triển khai làm sai.
 
-**Chi phí:** mỗi ghi cần ít nhất 1 RTT tới đa số + fsync log. Trong một AZ: ~1–2 ms. Cross-region: 30–150 ms. Đây là lý do vì sao consensus cross-region đắt và vì sao Spanner cần TrueTime để giảm số vòng.
+**Chi phí:** mỗi ghi cần ít nhất 1 RTT tới đa số + fsync log. Trong một region thường là vài mili giây, giữa các châu lục là hàng chục tới hàng trăm. Đây là lý do vì sao consensus cross-region đắt và vì sao Spanner cần TrueTime để giảm số vòng.
 
 **Đọc trong Raft:** đọc từ leader không tự động linearizable (leader có thể đã bị thay). Ba cách (nhắc lại bài 01): ReadIndex (1 vòng heartbeat), lease read (dựa clock), hoặc đọc qua log (đắt nhất).
 
@@ -168,7 +173,7 @@ default.replication.factor=3
 min.insync.replicas=2
 unclean.leader.election.enable=false
 
-# Producer
+# Producer: ba dòng đầu đã là mặc định từ Kafka 3.0, ghi ra để không ai vô tình đổi
 acks=all
 enable.idempotence=true
 retries=Integer.MAX_VALUE
@@ -180,9 +185,9 @@ delivery.timeout.ms=120000
 
 ### 3.3. Vì sao không đặt cụm consensus cross-region cho ledger
 
-Một đề xuất hay gặp: đặt etcd/CockroachDB 3 node ở 3 region để "chịu lỗi region". Chi phí: mỗi ghi cần đa số ⇒ ít nhất một RTT cross-region ⇒ 60–150 ms cho **mỗi bút toán**. Với hệ thống làm 500 TPS, điều này quyết định toàn bộ kiến trúc.
+Một đề xuất hay gặp: đặt etcd/CockroachDB 3 node ở 3 region để "chịu lỗi region". Chi phí: mỗi ghi cần đa số ⇒ ít nhất một RTT giữa hai region cho **mỗi bút toán**, hàng chục mili giây trở lên. Với hệ thống làm 500 TPS, điều này quyết định toàn bộ kiến trúc.
 
-Thay thế thường đúng hơn: consensus **trong một region** (3 AZ, RTT ~1 ms) + replication bất đồng bộ sang region dự phòng, chấp nhận RPO > 0 khi mất cả region, và có quy trình DR tường minh. Đây là đánh đổi mà hầu hết ngân hàng thực tế chọn.
+Thay thế thường đúng hơn: consensus **trong một region** (3 AZ, RTT ~1 ms) + replication bất đồng bộ sang region dự phòng, chấp nhận RPO > 0 khi mất cả region, và có quy trình DR tường minh. Đổi lại, phải diễn tập DR đều đặn.
 
 ---
 
@@ -194,7 +199,7 @@ Thay thế thường đúng hơn: consensus **trong một region** (3 AZ, RTT ~1
 | Async replication | Eventual, RPO>0 | Thấp | Ghi được (primary) | Thấp |
 | Sync replication (1 replica) | Không mất khi 1 node chết | +1 RTT | **Chặn ghi** nếu replica chết | Thấp |
 | Majority quorum | Chịu f lỗi với 2f+1 | +1 RTT tới đa số | Không khả dụng | Trung bình |
-| ISR (Kafka) | Chịu f lỗi với f+1 (nếu ISR đầy) | +1 RTT tới **chậm nhất** | Không khả dụng | Trung bình |
+| ISR (Kafka) | Chịu f lỗi với f+1 (nếu ISR đầy) | +1 RTT tới **chậm nhất** | Dừng ghi khi ISR < `min.insync.replicas` | Trung bình |
 | R+W>N (Dynamo) | Giao nhau, không linearizable | +1 RTT | **Vẫn khả dụng** (sloppy quorum) | Trung bình |
 | Consensus (Raft/Paxos) | Linearizable, total order | +1 RTT + fsync | Không khả dụng | Cao |
 
@@ -230,11 +235,49 @@ Thay thế thường đúng hơn: consensus **trong một region** (3 AZ, RTT ~1
 
 **7. Thêm node vào cụm Raft mà không dùng joint consensus / thay đổi từng node một** → có thể tạo ra hai đa số phân biệt trong quá trình chuyển đổi. Các thư viện tốt xử lý việc này, nhưng cấu hình tay dễ sai.
 
-**8. Cụm ZooKeeper/etcd đặt trên đĩa mạng chậm.** Consensus cần fsync mỗi entry; đĩa chậm → mọi thao tác chậm → leader election liên tục. Luôn dùng SSD cục bộ cho consensus store.
+**8. Cụm ZooKeeper/etcd đặt trên đĩa mạng chậm.** Consensus cần fsync mỗi entry; đĩa chậm → mọi thao tác chậm → leader election liên tục. Tài liệu etcd khuyến nghị mạnh việc dùng SSD; hãy đo `fsync` bằng `fio` trước khi đưa lên production.
 
 ---
 
-## 7. Câu hỏi Senior / Architect
+## 7. Case production
+
+### Roblox, 28–31/10/2021: cụm đồng thuận khỏe trên giấy, sập 73 giờ
+
+**Bối cảnh.** Hơn 18.000 máy chủ và 170.000 container dựa vào **một** cụm Consul: service discovery, health check, khóa, và cả kho key-value. Cụm có năm node bỏ phiếu và năm node chỉ đọc. Đây là cách làm đúng sách, chịu được hai node chết.
+
+**Triệu chứng.** Chiều 28/10, một node Consul tăng CPU. Độ trễ trung vị của lệnh ghi KV, bình thường dưới 300 ms, lên 2 giây. Tới 16:35 mất nửa số người chơi, rồi sập hẳn. Không node nào chết.
+
+**Điều tra sai bốn lần.** Đội xử lý lần lượt: thay phần cứng nghi hỏng; chuyển lên máy 128 lõi; dựng lại cụm từ snapshot; giảm tải gần hết rồi mở lại từ từ. Lần nào cũng tốt lên một lúc rồi hỏng lại. Máy mạnh hơn có lẽ còn làm tệ hơn.
+
+Công cụ giám sát cũng dựa vào Consul, nên lúc cần nhất thì thiếu số liệu.
+
+**Cơ chế.** Hai lỗi không liên quan, trùng lúc:
+
+- *Tranh chấp.* Tính năng streaming của Consul vừa được bật thêm cho dịch vụ định tuyến một ngày trước đó. Khi cả đọc lẫn ghi đều rất cao, mọi thứ dồn vào một Go channel và chặn luồng ghi. Máy hai socket làm việc tranh chấp nặng hơn.
+- *Đĩa.* Raft phải ghi log xuống đĩa ở mỗi lần append. Consul dùng BoltDB, thư viện này ghi lại danh sách trang trống mỗi lần ghi. File log 4,2 GB chỉ chứa 489 MB dữ liệu thật, còn danh sách trang trống dài 7,8 MB. Kết quả: ghi 16 KB kéo theo ghi 7,8 MB. Node nào dính lỗi này mà lên làm leader thì cả cụm chậm.
+
+Leader chậm chứ không chết, nên Raft không có lý do gì để thay nó.
+
+**Cách xử lý.** Tắt streaming, ngăn các node chậm giữ vai leader. Mất thêm nhiều giờ dựng lại hệ thống cache từ số không, rồi cho người chơi vào từng 10% bằng DNS. Về lâu dài: tách Consul theo nhóm dịch vụ, chuyển dữ liệu không thuộc về nó đi chỗ khác, bỏ phụ thuộc vòng của hệ giám sát.
+
+**Áp vào hệ thống của bạn.** etcd, ZooKeeper, Consul và cả controller của Kafka đều có cùng điểm yếu: tốc độ cả cụm bằng tốc độ ghi đĩa của leader. Theo dõi đúng chỗ đó:
+
+```promql
+histogram_quantile(0.99, rate(etcd_disk_wal_fsync_duration_seconds_bucket[5m]))
+histogram_quantile(0.99, rate(etcd_network_peer_round_trip_time_seconds_bucket[5m]))
+```
+
+Và ba câu hỏi cho buổi review kiến trúc:
+
+1. Bao nhiêu loại việc đang dùng chung một cụm đồng thuận? Có dữ liệu nào nằm ở đó chỉ vì tiện?
+2. Cụm này hỏng thì dashboard và cảnh báo còn chạy không?
+3. Có quy trình bật lại **từ số không** chưa, và lần cuối thử là khi nào?
+
+**Giới hạn.** Cả hai lỗi cụ thể thuộc về bản Consul năm 2021 và đã được xử lý. Điều còn nguyên giá trị là hình dạng của sự cố.
+
+---
+
+## 8. Câu hỏi Senior / Architect
 
 **Q1. Vì sao cụm consensus luôn có số node lẻ?**
 Thêm node chẵn tăng ngưỡng đa số mà không tăng khả năng chịu lỗi: 3 node và 4 node đều chỉ chịu được 1 lỗi. Node thứ tư chỉ thêm chi phí và tăng xác suất có lỗi.
@@ -256,6 +299,18 @@ Chưa. Entry chỉ **committed** khi đa số đã ghi. Trước đó, nếu lea
 
 **Q7. Vì sao Raft không cho leader mới commit entry của term cũ bằng cách đếm replica?**
 Vì có kịch bản (Figure 8 của paper) mà một entry đạt đa số ở term cũ vẫn có thể bị ghi đè sau đó. Raft yêu cầu leader mới commit một entry của **term hiện tại** trước; khi đó Log Matching Property gián tiếp commit các entry cũ một cách an toàn. Đây là chi tiết cho thấy consensus đúng khó hơn vẻ ngoài của nó.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Roblox, [Roblox Return to Service 10/28-10/31 2021](https://blog.roblox.com/2022/01/roblox-return-to-service-10-28-10-31-2021/), 20/01/2022
+- Diego Ongaro, John Ousterhout, [In Search of an Understandable Consensus Algorithm (Extended Version)](https://raft.github.io/raft.pdf)
+- Kafka 4.4, [Eligible Leader Replicas](https://kafka.apache.org/44/operations/eligible-leader-replicas/), [Topic configs](https://kafka.apache.org/44/configuration/topic-configs/), [Design](https://kafka.apache.org/44/design/design/)
+- etcd 3.6, [FAQ](https://etcd.io/docs/v3.6/faq/) (đĩa, số node lẻ)
+- Cassandra, [Guarantees](https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html) (lightweight transaction dùng Paxos)
 
 ---
 

@@ -1,5 +1,8 @@
 # 09 — Replication
 
+!!! info "Phiên bản"
+    Đã rà lại ngày 2026-12-29 theo các tài liệu gốc ghi ở cuối bài. Phần PostgreSQL theo bản 19. Bài này lo phần nguyên lý; thao tác cụ thể nằm ở [Database: Phân tán](../database-internals/05-phan-tan/05-01-replication-va-read-replica.md).
+
 ## 1. Khái niệm
 
 ### 1.1. Ba lý do replicate — và chúng mâu thuẫn nhau
@@ -43,18 +46,21 @@ PostgreSQL `synchronous_commit` có 5 mức, và khác biệt giữa chúng rấ
 
 | Giá trị | Ack khi | RPO | Latency |
 |---|---|---|---|
-| `off` | WAL vào buffer, chưa fsync | Mất tới `wal_writer_delay` khi crash | Thấp nhất |
+| `off` | WAL vào buffer, chưa fsync | Mất tối đa khoảng 3 × `wal_writer_delay` khi crash | Thấp nhất |
 | `local` | WAL fsync trên primary | Mất khi mất primary | Thấp |
 | `remote_write` | Standby đã nhận vào OS buffer | Mất nếu standby crash cùng lúc | +1 RTT |
-| `on` (mặc định với sync standby) | Standby đã **fsync** WAL | **0** | +1 RTT + fsync |
-| `remote_apply` | Standby đã **apply** — đọc từ standby thấy dữ liệu | 0, và **read-your-writes trên standby** | Cao nhất |
+| `on` (mặc định; chỉ chờ standby khi có `synchronous_standby_names`) | Standby đã **fsync** WAL | **0** nếu standby đó còn sống | +1 RTT + fsync |
+| `remote_apply` | Standby đã **apply** | Như `on`, và đọc **từ chính standby đó** thấy dữ liệu | Cao nhất |
 
-`remote_apply` là mức duy nhất cho phép đọc từ replica mà không vi phạm read-your-writes. Nó đắt, nhưng nếu bạn cần cả HA và scale đọc nhất quán, đây là lựa chọn.
+**Hai giới hạn hay bị bỏ qua:**
+
+- `remote_apply` chỉ bảo đảm cho những standby **đã được chờ**. Với `ANY 1 (s1, s2)`, commit xong có thể mới chỉ `s1` có dữ liệu; đọc trúng `s2` vẫn thấy bản cũ. Muốn đọc nhất quán từ replica bất kỳ thì chờ theo LSN (`WAIT FOR LSN` của PostgreSQL 19) hoặc đọc primary.
+- **Hủy câu lệnh trong lúc chờ không hủy được commit.** Transaction đã commit trên primary rồi mới chờ standby. Client bị timeout ở đoạn này nhận cảnh báo, còn dữ liệu thì vẫn ở đó. Đây là một trạng thái "không biết" nữa, xử lý như [bài 12](12-case-study-payment-timeout.md).
 
 **MariaDB semi-sync:** `rpl_semi_sync_master_wait_point`:
 
-- `AFTER_SYNC` (mặc định, tốt hơn): primary chờ replica ack **trước khi** commit hiển thị cho client khác → không có "phantom read" khi failover
-- `AFTER_COMMIT`: commit trước, chờ ack sau → có cửa sổ mà client khác thấy dữ liệu chưa được replicate
+- `AFTER_SYNC` (mặc định khi dùng binlog dạng file, tốt hơn): primary chờ replica ack **trước khi** commit hiển thị cho client khác → không có "phantom read" khi failover
+- `AFTER_COMMIT`: commit trước, chờ ack sau → có cửa sổ mà client khác thấy dữ liệu chưa được replicate. Nếu bật binlog lưu trong InnoDB (`--binlog-storage-engine`) thì đây là lựa chọn **duy nhất**
 
 Và điểm nguy hiểm đã nêu ở bài 08: `rpl_semi_sync_master_timeout` (mặc định 10 s) khiến primary **tự động chuyển sang async** khi replica chậm. Nó ghi vào error log nhưng ứng dụng không biết. **Phải giám sát `Rpl_semi_sync_master_status`.**
 
@@ -86,11 +92,11 @@ SELECT client_addr, state,
   FROM pg_stat_replication;
 ```
 
-**Đo bằng byte, không bằng giây.** Lag theo giây (`Seconds_Behind_Master` của MariaDB) sai trong nhiều trường hợp: bằng 0 khi replica idle, bằng 0 khi IO thread đã chết (không nhận gì thì không "chậm"), và phụ thuộc clock skew.
+**Đo bằng byte trước, giây sau.** Lag theo giây (`Seconds_Behind_Master` của MariaDB) dễ đánh lừa: bằng 0 khi replica đang rảnh, và vẫn có thể bằng 0 khi mạng tới primary đã đứt mà luồng nhận chưa phát hiện ra. Số byte cho biết còn nợ bao nhiêu; số giây dễ hiểu hơn với người dùng, nên hiển thị cả hai.
 
 **Nguyên nhân replay lag phổ biến ở PostgreSQL:**
 
-- Replay là **đơn luồng** (một startup process). Primary ghi bằng 32 backend song song, replica replay tuần tự → replica không đuổi kịp dưới tải ghi cao. Đây là giới hạn kiến trúc, không phải cấu hình.
+- Replay là **đơn luồng** (một startup process). Primary ghi bằng 32 backend song song, replica replay tuần tự → replica không đuổi kịp dưới tải ghi cao. Prefetch khi replay (`recovery_prefetch`, từ PG15) giảm phần chờ đĩa, nhưng không làm nó thành đa luồng.
 - Query dài trên replica chặn replay (conflict) → hoặc replay bị hoãn, hoặc query bị hủy (`max_standby_streaming_delay`).
 - IO của replica chậm hơn primary (đĩa rẻ hơn cho standby là sai lầm phổ biến).
 
@@ -109,7 +115,7 @@ MariaDB có parallel replication (`slave_parallel_mode=optimistic`, `slave_paral
 
 **`synchronous_standby_names = 'ANY 1 (s1, s2)'`** là chi tiết quan trọng: chờ *bất kỳ 1 trong 2* standby. Nếu chỉ có một sync standby và nó chết, **primary chặn mọi ghi** — bạn vừa biến HA thành SPOF.
 
-**Automatic failover cần quorum.** Patroni dùng etcd/Consul/ZooKeeper. Không có nó, bạn có nguy cơ split brain (bài 03, 08). Patroni cũng dùng watchdog để "tự sát" node cũ nếu không gia hạn được leader key — đây là dạng STONITH mềm.
+**Automatic failover cần quorum.** Patroni dùng etcd/Consul/ZooKeeper. Không có nó, bạn có nguy cơ split brain (bài 03, 08). Có nó thì chính kho này lại thành phụ thuộc: etcd chập chờn từng làm Cloudflare failover hai database đang khỏe ([bài 06](06-leader-election.md#7-case-production)). Patroni cũng dùng watchdog để "tự sát" node cũ nếu không gia hạn được leader key — đây là dạng STONITH mềm.
 
 **Vấn đề bị bỏ quên nhất khi failover:** replication slot và WAL. Nếu standby mới không có slot, primary có thể xóa WAL mà standby chưa nhận. Nếu có slot mà standby chết lâu, WAL tích tụ và **làm đầy đĩa primary** — sự cố này đã hạ nhiều hệ thống. Đặt `max_slot_wal_keep_size` để giới hạn.
 
@@ -176,7 +182,7 @@ Và với các luồng cần read-your-writes qua replica, truyền LSN token (b
 
 ### 3.2. Vì sao KHÔNG đọc số dư từ replica
 
-Đã nêu ở bài 01. Thêm góc nhìn định lượng: replay lag p99 của một cụm PostgreSQL dưới tải ghi cao thường là 100–500 ms, và có spike lên nhiều giây khi có `VACUUM` lớn hoặc `ALTER TABLE`. Với 500 TPS, một spike 5 giây nghĩa là 2500 giao dịch có thể không hiển thị. Không có cách nào giải thích điều đó với bộ phận vận hành.
+Đã nêu ở bài 01. Thêm góc nhìn định lượng: lag bình thường có thể chỉ vài mili giây, nhưng nó nhảy lên khi có job ghi lớn, `ALTER TABLE` viết lại bảng, hay một truy vấn dài trên replica chặn replay. Với 500 TPS, một lần lag 5 giây nghĩa là 2500 giao dịch chưa hiển thị. Đo p99 và **giá trị lớn nhất** của cụm bạn trước khi quyết định. Không có cách nào giải thích điều đó với bộ phận vận hành.
 
 ### 3.3. Đồng bộ sang data warehouse
 
@@ -238,16 +244,39 @@ Một nguồn thay đổi, nhiều consumer. Đây là giá trị kiến trúc t
 
 **7. Failover xong nhưng ứng dụng vẫn kết nối vào node cũ** vì DNS TTL, connection pool giữ kết nối cũ, hoặc pgbouncer chưa reload. RTO thực tế lớn hơn RTO của DB rất nhiều. Cần cả kế hoạch cho tầng kết nối (virtual IP, HAProxy + Patroni REST API, hoặc `target_session_attrs=read-write` trong JDBC URL với danh sách host).
 
-**8. Replay lag do đơn luồng.** Primary 16 core ghi song song, replica replay đơn luồng → lag tăng vô hạn dưới tải cao. Không có cấu hình nào chữa được ở PostgreSQL; phải giảm tải ghi hoặc chấp nhận.
+**8. Replay lag do đơn luồng.** Primary 16 core ghi song song, replica replay đơn luồng → lag tăng liên tục chừng nào tải ghi còn cao. Giảm được bằng cách bớt WAL (gộp lô, bỏ index thừa), đĩa nhanh hơn cho replica, `recovery_prefetch`. Hết cách thì phải chia tải ghi.
 
 **9. Không test khôi phục từ backup, chỉ dựa vào replica.** Replica sao chép cả lỗi logic (`DELETE` nhầm được replicate ngay lập tức). Replication **không phải backup**. Cần PITR (`pg_basebackup` + WAL archive) tách biệt.
 
 ---
 
-## 7. Câu hỏi Senior / Architect
+## 7. Case production
+
+Case về replication nằm ở bộ Database, vì chúng gắn với thao tác trên PostgreSQL và MySQL. Đọc theo câu hỏi bạn đang có:
+
+| Câu hỏi | Case |
+|---|---|
+| Một primary gánh được tới đâu nếu thêm replica? | [OpenAI, 01/2026](../database-internals/05-phan-tan/05-01-replication-va-read-replica.md#6-case-production): một primary, gần 50 replica |
+| Tự động failover có thể sai kiểu gì? | [GitHub, 2018](../database-internals/05-phan-tan/05-02-failover.md#51-github-21102018-chuyển-được-nhưng-tới-chỗ-không-dùng-được): chuyển được, nhưng tới chỗ không dùng được |
+| Đủ điều kiện mà không chuyển? | [GoCardless, 2017](../database-internals/05-phan-tan/05-02-failover.md#52-gocardless-10102017-đủ-điều-kiện-chuyển-mà-không-chuyển) |
+| Failover xong, vì sao vẫn chậm nhiều giờ? | [Cloudflare, 2020](06-leader-election.md#7-case-production): phải dựng lại toàn bộ replica |
+| Replica đồng bộ có đọc nhất quán không? | [Jepsen, RDS PostgreSQL 17.4](01-consistency-models.md#7-case-production): không hoàn toàn |
+
+**Điểm chung.** Không vụ nào hỏng ở bước *sao chép dữ liệu*. Chúng hỏng ở bước chuyển vai: chọn ai, chuyển lúc nào, và phần còn lại của hệ thống có theo kịp không.
+
+**Tự kiểm.** Lần diễn tập failover tới, ghi lại bốn mốc thay vì một:
+
+1. Primary chết lúc nào.
+2. Primary mới nhận ghi lúc nào. Đây là RTO mà công cụ báo cáo.
+3. Request **đầu tiên** của ứng dụng ghi thành công lúc nào. Đây là RTO mà khách hàng thấy.
+4. Số replica trở lại như cũ lúc nào. Trước mốc này, bạn đang chạy không có dự phòng.
+
+---
+
+## 8. Câu hỏi Senior / Architect
 
 **Q1. Sync replication có làm mất dữ liệu không?**
-Không mất dữ liệu đã commit (RPO=0), nhưng làm **giảm khả dụng ghi**: nếu sync standby không phản hồi, primary chặn commit. Đây là đánh đổi CAP tường minh. Câu trả lời đầy đủ nêu cách giảm nhẹ: nhiều sync standby với `ANY 1`.
+Không mất dữ liệu đã xác nhận với client, miễn là standby đã nhận nó còn sống và được chọn làm primary mới. Đổi lại, nó làm **giảm khả dụng ghi**: nếu sync standby không phản hồi, primary chặn commit. Đây là đánh đổi CAP tường minh. Câu trả lời đầy đủ nêu cách giảm nhẹ: nhiều sync standby với `ANY 1`.
 
 **Q2. Đo replication lag thế nào cho đúng?**
 Bằng LSN diff (byte), không bằng giây. Phân biệt sent/flush/replay lag; replay lag là cái người dùng cảm nhận. Nêu vì sao `Seconds_Behind_Master` không đáng tin.
@@ -266,6 +295,17 @@ Câu trả lời tốt: **cả hai** — outbox cho ngữ nghĩa nghiệp vụ v
 
 **Q7. Hệ thống của bạn có RPO và RTO bao nhiêu, và bạn chứng minh thế nào?**
 Điểm mấu chốt là vế "chứng minh". Con số chỉ có ý nghĩa nếu đã được đo trong một bài test failover thật, bao gồm cả thời gian để ứng dụng kết nối lại — thường lớn hơn nhiều thời gian DB promote.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- PostgreSQL 19, [Log-Shipping Standby Servers](https://www.postgresql.org/docs/19/warm-standby.html) (synchronous replication), [`synchronous_commit`](https://www.postgresql.org/docs/19/runtime-config-wal.html), [Logical Replication Restrictions](https://www.postgresql.org/docs/19/logical-replication-restrictions.html)
+- MariaDB, [Semisynchronous Replication](https://mariadb.com/docs/server/ha-and-performance/standard-replication/semisynchronous-replication)
+- MySQL 8.4, [Checking Replication Status](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/replication-administration-status.html)
+- Patroni, [Replication modes](https://patroni.readthedocs.io/en/latest/replication_modes.html), [Watchdog support](https://patroni.readthedocs.io/en/latest/watchdog.html)
 
 ---
 

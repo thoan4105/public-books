@@ -15,7 +15,7 @@ Chín bộ tài liệu về hệ thống backend, viết bằng tiếng Việt c
 |---|---|---|
 | [Phần cứng, OS, I/O và mạng](base-os/README.md) | Cache, virtual memory, `fsync`, TCP và phương pháp đo latency | 7 phần |
 | [Database Internals](database-internals/README.md) | So sánh PostgreSQL, InnoDB và Oracle theo trục kiến trúc: MVCC, lock, WAL, plan | 22 bài và lab, theo PostgreSQL 19 |
-| [Distributed Systems](distributed-systems/README.md) | Consistency, failure mode, idempotency, consensus, replication, backpressure | 13 bài |
+| [Distributed Systems](distributed-systems/README.md) | Consistency, failure mode, idempotency, consensus, replication, backpressure, case production | 13 bài + lab |
 
 ## Messaging và cache
 
@@ -23,7 +23,7 @@ Chín bộ tài liệu về hệ thống backend, viết bằng tiếng Việt c
 |---|---|---|
 | [Kafka trong production](kafka/README.md) | Vì sao message không được xử lý: chẩn đoán theo producer, broker, consumer, downstream | 14 bài |
 | [RabbitMQ chuyên sâu](rabbitmq-deep-dive/README.md) | Định tuyến AMQP, độ tin cậy, vận hành RabbitMQ 4.x, so sánh theo use case với Kafka, NATS, SQS | 15 chương |
-| [Redis](redis/README.md) | Internals, persistence, cluster, caching pattern, distributed lock, sự cố production | 17 bài |
+| [Redis](redis/README.md) | Internals, persistence, cluster, caching pattern, distributed lock, case production | 17 bài + lab |
 
 ## Thiết kế và kiến trúc phần mềm
 
@@ -47,7 +47,7 @@ Chín bộ tài liệu về hệ thống backend, viết bằng tiếng Việt c
 | Tình huống | Vào thẳng |
 |---|---|
 | Consumer Kafka không xử lý message | [Observability và runbook](kafka/10-observability-va-runbook.md) |
-| Redis chậm, mất dữ liệu hoặc hết bộ nhớ | [12 sự cố Redis kinh điển](redis/15-production-failure-modes.md) |
+| Redis chậm, mất dữ liệu hoặc hết bộ nhớ | [Sự cố Redis có thật và kịch bản minh hoạ](redis/15-production-failure-modes.md) |
 | Message RabbitMQ bị lỗi, cần retry hoặc DLX | [Khi message không xử lý được](rabbitmq-deep-dive/06-failure-handling-dlx.md) |
 | Gọi service ngoài bị timeout, không rõ kết quả | [Case study: payment timeout](distributed-systems/12-case-study-payment-timeout.md) |
 | Đo latency nhưng nghi số liệu sai | [Phương pháp đo](base-os/06-phuong-phap-do.md) |

@@ -27,6 +27,10 @@ Dùng khi review một thiết kế mới hoặc một RFC. Mỗi câu hỏi nê
 - [ ] Điều gì xảy ra khi mỗi downstream (a) chết, (b) **chậm 10×**? Kịch bản (b) đã được test chưa?
 - [ ] `livenessProbe` có phụ thuộc downstream không? (phải là không)
 - [ ] Có chỗ nào dùng wall clock để xác định thứ tự không?
+- [ ] Downstream treo 10 giây dưới tải đỉnh rồi khỏe lại: hệ thống có **tự** dậy không? ([metastable failure](11-backpressure.md#210-metastable-failure-hỏng-luôn-dù-nguyên-nhân-đã-hết))
+- [ ] Có chỗ nào kiểm điều kiện lúc bắt đầu rồi rất lâu sau mới ghi không? ([AWS, 10/2025](03-failure-modes.md#71-aws-dynamodb-1920102025-kiểm-tra-xong-rồi-mới-ghi))
+- [ ] File cấu hình tự sinh bị hỏng hoặc phình to thì service làm gì? ([Cloudflare, 11/2025](03-failure-modes.md#72-cloudflare-18112025-file-cấu-hình-lớn-gấp-đôi))
+- [ ] Kế hoạch khi mất một AZ có cần tạo thêm máy không? (nếu có, bạn đang dựa vào control plane)
 
 ### 1.3. Điều phối
 
@@ -39,7 +43,8 @@ Dùng khi review một thiết kế mới hoặc một RFC. Mỗi câu hỏi nê
 
 - [ ] Partition key là gì? Chọn dựa trên bất biến hay chỉ dựa trên phân bố?
 - [ ] Phân bố khóa đã được **đo trên dữ liệu thật** chưa?
-- [ ] Số partition Kafka có dư dự phòng không? (không tăng được sau này)
+- [ ] Số partition Kafka có dư dự phòng không? (tăng được, nhưng thứ tự theo key bị phá)
+- [ ] Tài nguyên nào tăng theo *số máy × số máy*? Ở mức HPA tối đa thì còn dưới giới hạn không? ([Kinesis, 2020](10-partitioning.md#7-case-production))
 - [ ] Replication: sync hay async? RPO/RTO là bao nhiêu và đã **test** chưa?
 - [ ] Auto-failover có quorum bên ngoài không?
 
@@ -58,6 +63,8 @@ Dùng khi review một thiết kế mới hoặc một RFC. Mỗi câu hỏi nê
 - [ ] Chênh lệch tạo case có người phụ trách và SLA không?
 - [ ] Có chỉ số tổng hợp nào cho biết "hệ thống đang tích tụ vấn đề"? (ví dụ: số dư suspense, số case in-doubt, tuổi case cũ nhất)
 - [ ] Idempotency key / correlation id có trong log và trace không?
+- [ ] Hệ giám sát có dùng chung thứ gì với hệ thống nó giám sát không? (Slack và Roblox đều mất dashboard đúng lúc cần)
+- [ ] Có quy trình bật lại toàn bộ **từ số không** chưa?
 - [ ] Runbook cho các kịch bản: downstream chết, downstream chậm, DB failover, Kafka lag tăng?
 
 ---
@@ -160,7 +167,7 @@ Giám sát gì, alert khi nào, đối soát ra sao, runbook cho sự cố nào.
 
 **Sách (theo thứ tự ưu tiên):**
 
-1. *Designing Data-Intensive Applications* — Kleppmann. Nếu chỉ đọc một cuốn, đọc cuốn này. Chương 5–9 là cốt lõi của toàn bộ series này.
+1. *Designing Data-Intensive Applications* — Kleppmann. Nếu chỉ đọc một cuốn, đọc cuốn này. Các chương về replication, partitioning, transaction, lỗi trong hệ phân tán và consensus là cốt lõi của series này.
 2. *Database Internals* — Petrov. Nửa đầu về storage engine, nửa sau về distributed. Bổ sung chiều sâu cho bài 07, 09.
 3. *Release It!* — Nygard. Stability patterns: circuit breaker, bulkhead, timeout. Nền của bài 11.
 4. *Site Reliability Engineering* — Google. Chương về overload, cascading failure, và triết lý SLO.
@@ -172,6 +179,7 @@ Giám sát gì, alert khi nào, đối soát ra sao, runbook cho sự cố nào.
 - *Dynamo: Amazon's Highly Available Key-value Store* (bài 07, 09, 10)
 - *How to do distributed locking* — Kleppmann blog (bài 05)
 - *CAP Twelve Years Later* — Brewer (bài 08)
+- *Metastable Failures in Distributed Systems* — Bronson và cộng sự, 2021 (bài 11). Bảy trang, dễ đọc
 
 ### 5.2. Roadmap Senior → Architect
 
@@ -198,7 +206,22 @@ Theo thứ tự đầu tư thời gian, cao xuống thấp:
 11. **Migration strategy**: strangler fig, dual-run, backfill, rollback plan — vì Architect hiếm khi xây từ đầu, chủ yếu là thay đổi hệ thống đang chạy
 12. **Incident command**: dẫn dắt xử lý sự cố, viết postmortem không đổ lỗi
 
-**Điều tôi cho là đáng đầu tư nhất, và ít người làm:** đọc kỹ **postmortem công khai** của các công ty lớn (AWS, Cloudflare, GitLab, Stripe). Mỗi postmortem là một bài học về tương tác giữa các thành phần mà không sách nào dạy được. Đọc 20 postmortem có giá trị hơn đọc thêm một cuốn sách.
+**Điều tôi cho là đáng đầu tư nhất, và ít người làm:** đọc kỹ **postmortem công khai** của các công ty lớn (AWS, Cloudflare, GitLab, Stripe). Mỗi postmortem là một bài học về tương tác giữa các thành phần mà không sách nào dạy được.
+
+Bắt đầu bằng những bản series này đã phân tích, đọc bản gốc trước rồi so với phần tóm tắt:
+
+| Sự cố | Bài học chính | Ở bài |
+|---|---|---|
+| AWS DynamoDB, 10/2025 | Kiểm tra và ghi phải là một | [03](03-failure-modes.md#7-case-production) |
+| Cloudflare, 11/2025 | Dữ liệu tự sinh cũng là đầu vào không tin được | [03](03-failure-modes.md#7-case-production) |
+| Cloudflare, 11/2020 | Hỏng một phần khó hơn hỏng hẳn | [06](06-leader-election.md#7-case-production) |
+| Roblox, 10/2021 | Một cụm đồng thuận gánh quá nhiều việc | [07](07-quorum-consensus.md#7-case-production) |
+| AWS Kinesis, 11/2020 | Có giới hạn chỉ lộ ra khi lớn hơn | [10](10-partitioning.md#7-case-production) |
+| Slack, 01/2021 | CPU thấp không có nghĩa là rảnh | [11](11-backpressure.md#7-case-production) |
+
+Danh mục lớn để đọc tiếp: [danluu/post-mortems](https://github.com/danluu/post-mortems). Khóa học có lab: [MIT 6.5840](https://pdos.csail.mit.edu/6.824/).
+
+**Bài tập nhóm.** Mỗi tháng chọn một bản, đọc trước, rồi trả lời một câu: *chuyện này xảy ra với mình thì dấu hiệu đầu tiên hiện ở dashboard nào?* Không ai trả lời được thì đó là việc cần làm.
 
 ### 5.3. Điều không nên đầu tư nhiều
 
@@ -230,10 +253,10 @@ Nếu phải rút toàn bộ series thành mười câu:
 
 ## 7. Kết
 
-Series này cố tình không cho bạn một kiến trúc mẫu để sao chép. Lý do: kiến trúc đúng phụ thuộc vào ràng buộc cụ thể của hệ thống bạn — quy mô, nghiệp vụ, đội ngũ, hệ thống kế thừa, và cả năng lực vận hành. Cái chuyển giao được là **cách suy luận**: bắt đầu từ ba hệ quả gốc ở bài 00, đi qua từng thất bại, và luôn hỏi "cái gì xảy ra khi cái này hỏng".
+Series này cố tình không cho bạn một kiến trúc mẫu để sao chép. Lý do: kiến trúc đúng phụ thuộc vào ràng buộc cụ thể của hệ thống bạn — quy mô, nghiệp vụ, đội ngũ, hệ thống kế thừa, và cả năng lực vận hành. Cái chuyển giao được là **cách suy luận**: bắt đầu từ ba hệ quả gốc ở [trang giới thiệu](README.md), đi qua từng thất bại, và luôn hỏi "cái gì xảy ra khi cái này hỏng".
 
 Nếu sau khi đọc xong, bạn thay đổi cách phản ứng với một dòng `catch (SocketTimeoutException e)` trong code của mình, series này đã đạt mục tiêu.
 
 ---
 
-← [`README.md`](./README.md)
+**Tiếp theo:** [`14-lab.md`](./14-lab.md) — tự gây lỗi và quan sát.

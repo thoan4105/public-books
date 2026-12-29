@@ -2,6 +2,9 @@
 
 Đây là use case bị làm sai nhiều nhất. Không phải vì khó code, mà vì **hầu hết người dùng không biết mình đang đảm bảo cái gì**.
 
+!!! info "Phiên bản"
+    Đối chiếu với Redis 8.10.3, Lettuce 7.8, Spring Data Redis 4.2. Khác bản cũ: nhả lock an toàn không cần Lua nữa, nhờ `DELEX ... IFEQ` (Redis 8.4).
+
 ## 1. Khái niệm: phân biệt hai mục đích
 
 Trước khi viết dòng code nào, phải trả lời: bạn cần lock để làm gì?
@@ -35,7 +38,16 @@ Ba yếu tố bắt buộc:
 - `PX` — TTL. Không có TTL, pod chết = deadlock toàn hệ thống.
 - **Token duy nhất** — để không xoá nhầm lock của người khác.
 
-Release **phải** dùng Lua (compare-and-delete atomic):
+Release **phải** là compare-and-delete nguyên khối. Từ Redis 8.4 có sẵn một lệnh:
+
+```
+DELEX lock:job:daily IFEQ <token>      → 1 nếu đã xoá, 0 nếu lock không còn là của bạn
+```
+
+Trong Java: `redis.delex(key, CompareCondition.valueEq(token))` với Lettuce, hoặc `redisTemplate.opsForValue().compareAndDelete(key, token)` với Spring Data Redis. (Valkey 9 có lệnh tương đương là `DELIFEQ`.)
+
+Bản cũ hơn thì dùng Lua:
+
 ```lua
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return redis.call('DEL', KEYS[1])
@@ -52,7 +64,7 @@ Vì sao không `if(get==token) del()` ở Java: giữa `get` và `del` có thể
 
 Không có TTL nào an toàn tuyệt đối vì bạn không thể chặn trên thời gian pause. Đây là lập luận trung tâm trong bài phê bình Redlock của **Martin Kleppmann**.
 
-**(b) Clock drift.** Redlock dựa vào đồng hồ để tính TTL còn lại. NTP nhảy, VM migrate, leap second → giả định về thời gian bị phá vỡ.
+**(b) Clock drift.** Redlock dựa vào đồng hồ để tính TTL còn lại, và chính tài liệu Redis ghi rằng TTL của key dùng đồng hồ có thể nhảy. NTP nhảy, VM migrate, leap second → giả định về thời gian bị phá vỡ.
 
 **(c) Async replication.** Đã nêu ở file 06.
 
@@ -66,9 +78,11 @@ long fence = redis.incr("fence:disb:" + loanId);   // monotonic
 // downstream:
 UPDATE loan_disbursement
    SET status = 'DONE', fence_token = :fence
- WHERE loan_id = :id AND (fence_token IS NULL OR fence_token < :fence);
+ WHERE loan_id = :id AND (fence_token IS NULL OR fence_token <= :fence);
 // affected rows = 0 → bạn đã bị "vượt mặt", abort
 ```
+
+Dùng `<=` chứ không phải `<`, để cùng một người giữ lock ghi được nhiều lần hoặc retry được.
 
 Với fencing, kể cả khi hai client cùng nghĩ mình giữ lock, chỉ client có token lớn hơn được ghi. **Tính đúng đắn được đảm bảo bởi storage layer, không phải bởi lock.**
 
@@ -80,15 +94,15 @@ Hạn chế: `INCR` trong Redis cũng có thể mất giá trị khi failover (c
 
 Redlock: acquire lock trên N master Redis độc lập (thường 5), thành công nếu đạt N/2+1 trong thời gian ngắn hơn TTL.
 
-**Kleppmann phê bình:** Redlock không an toàn cho correctness vì nó là "thuật toán đồng thuận" dựa vào **timing assumptions** thay vì dựa vào một mô hình hệ thống bất đồng bộ đúng đắn. Process pause và clock jump phá nó. Và nếu bạn đã cần fencing token thì Redlock không thêm giá trị gì.
+**Kleppmann phê bình (02/2016):** Redlock không an toàn cho correctness vì nó là "thuật toán đồng thuận" dựa vào **timing assumptions** thay vì dựa vào một mô hình hệ thống bất đồng bộ đúng đắn. Process pause và clock jump phá nó. Và nếu bạn đã cần fencing token thì Redlock không thêm giá trị gì.
 
-**Antirez (tác giả Redis) phản biện:** Redlock không tệ hơn các hệ thống lease-based khác; mọi lock có timeout đều có vấn đề pause; và với mục đích efficiency thì nó tốt và rẻ.
+**Antirez (tác giả Redis) phản biện:** mọi lock tự nhả theo thời gian đều có vấn đề pause; client kiểm tra lại đồng hồ sau khi lấy đủ đa số nên khoảng dừng *trong lúc xin lock* không gây hại; và nếu tài nguyên kiểm tra được token thì token ngẫu nhiên cũng dùng được. Ông đồng ý rằng nên dùng đồng hồ đơn điệu.
 
 **Quan điểm thực dụng, có chính kiến:**
 
 - Cần **correctness** → dùng cơ chế của DB (unique constraint, `SELECT FOR UPDATE`, optimistic locking) hoặc etcd/Zookeeper với fencing. Không dùng Redlock.
 - Cần **efficiency** → một Redis instance + `SET NX PX` là đủ. Redlock với 5 instance chỉ làm phức tạp vận hành mà không đổi được bản chất.
-- Redlock nằm ở vùng xám: phức tạp hơn lock đơn nhưng vẫn không đủ cho correctness. Đó là lý do nó ít được dùng trong thực tế.
+- Redlock nằm ở vùng xám: phức tạp hơn lock đơn nhưng vẫn không đủ cho correctness. Tài liệu Redis hiện nay cũng khuyên thêm fencing token khi cần đúng tuyệt đối.
 
 ### 2.5 Redisson và watchdog
 
@@ -101,7 +115,7 @@ Redisson `RLock` bổ sung:
 
 Watchdog giải quyết vấn đề "job chạy lâu hơn TTL" nhưng **không** giải quyết process pause: nếu JVM đứng hình, watchdog cũng đứng hình, lock hết hạn, và khi tỉnh lại thì bạn không còn giữ lock nhưng code vẫn chạy tiếp. Redisson **không** kiểm tra lại quyền sở hữu giữa chừng.
 
-**Cấu hình quan trọng:** nếu bạn dùng watchdog (không set leaseTime), một pod bị treo mà chưa chết sẽ giữ lock mãi. Với job có thời hạn xác định, hãy đặt `leaseTime` tường minh — thà lock hết hạn còn hơn deadlock.
+**Cấu hình quan trọng:** nếu bạn dùng watchdog (không set leaseTime) mà **luồng nghiệp vụ** bị kẹt (ví dụ gọi HTTP không timeout) trong khi JVM vẫn sống, watchdog cứ gia hạn và lock không bao giờ nhả. Với job có thời hạn xác định, hãy đặt `leaseTime` tường minh — thà lock hết hạn còn hơn deadlock.
 
 ---
 
@@ -134,23 +148,25 @@ Lớp 3 và 4 là thứ thực sự bảo vệ bạn. Lớp 2 chỉ để hệ t
 
 ## 4. So sánh giải pháp
 
-| Giải pháp | Correctness | Latency | Ops | Ghi chú |
-|---|---|---|---|---|
-| Redis `SET NX PX` | Không đảm bảo | ~0.5ms | Rất thấp | Đủ cho efficiency |
-| Redisson RLock | Không đảm bảo | ~1ms | Thấp | Tiện, reentrant, watchdog |
-| Redlock 5 node | Vẫn không đảm bảo | ~3ms | Cao | Ít lý do để chọn |
-| Redis + fencing token | **Đảm bảo** (nếu storage kiểm tra) | ~1ms | Thấp | Đúng cách làm |
-| PostgreSQL advisory lock | Đảm bảo (trong 1 DB) | ~1–3ms | Rất thấp | Bị giới hạn bởi DB session |
-| `SELECT FOR UPDATE` | Đảm bảo | ~2–5ms | Rất thấp | Đơn giản nhất nếu đã có DB |
-| Zookeeper/etcd | Đảm bảo (linearizable + fencing) | ~5–20ms | Cao | Chuẩn mực nhưng nặng |
+| Giải pháp | Loại trừ tuyệt đối? | Vận hành | Ghi chú |
+|---|---|---|---|
+| Redis `SET NX PX` | Không | Rất thấp | Đủ cho efficiency |
+| Redisson RLock | Không | Thấp | Tiện: reentrant, watchdog |
+| Redlock 5 node | Không | Cao | Ít lý do để chọn |
+| Lock bất kỳ + fencing token | **Có, nếu storage kiểm tra token** | Thấp | Phần đảm bảo nằm ở storage |
+| PostgreSQL advisory lock | Có, với việc làm trong cùng session/transaction | Rất thấp | Xem [bài lock của bộ Database](../database-internals/README.md) |
+| `SELECT FOR UPDATE` | Có, với dữ liệu trong cùng database | Rất thấp | Đơn giản nhất nếu đã có DB |
+| ZooKeeper/etcd | **Không, nếu thiếu fencing** | Cao | Bầu chọn chắc chắn, có sẵn số tăng dần để làm fencing |
 
-**Lời khuyên có chính kiến:** nếu dữ liệu bạn bảo vệ **nằm trong PostgreSQL**, hãy dùng khoá của PostgreSQL. Thêm Redis vào chỉ để lock là thêm một hệ thống có thể hỏng vào đường đi của tính đúng đắn, đổi lấy vài mili-giây.
+Dòng cuối hay bị hiểu nhầm: etcd nhất quán mạnh, nhưng lock của nó vẫn hết hạn khi client đứng hình.
+
+**Lời khuyên có chính kiến:** nếu dữ liệu bạn bảo vệ **nằm trong PostgreSQL**, hãy dùng khoá của PostgreSQL. Thêm Redis vào chỉ để lock là thêm một hệ thống có thể hỏng vào đường đi của tính đúng đắn, để đổi lấy một chút latency.
 
 ---
 
 ## 5. Best practices
 
-- Luôn `SET NX PX` + token + Lua release. Không có ngoại lệ.
+- Luôn `SET NX PX` + token + nhả lock có kiểm tra token (`DELEX ... IFEQ` hoặc Lua). Không có ngoại lệ.
 - TTL = **2–3 lần thời gian thực thi p99** của critical section, không phải "cho chắc thì để 5 phút".
 - Critical section càng ngắn càng tốt. Không gọi HTTP bên ngoài trong lock nếu tránh được; nếu buộc phải, timeout của HTTP client phải nhỏ hơn TTL lock.
 - Sau khi lấy lock, **vẫn kiểm tra điều kiện nghiệp vụ** (double-check). Lock không thay thế việc kiểm tra trạng thái.
@@ -165,18 +181,59 @@ Lớp 3 và 4 là thứ thực sự bảo vệ bạn. Lớp 2 chỉ để hệ t
 1. **`SETNX` + `EXPIRE` hai lệnh** → crash giữa chừng = deadlock vĩnh viễn.
 2. **Release bằng `DEL` không kiểm tra token** → xoá lock của người khác, mất mutual exclusion hoàn toàn.
 3. **TTL ngắn hơn thời gian xử lý** → hai luồng chạy song song mà không ai biết. Triệu chứng: dữ liệu sai ngẫu nhiên, không tái hiện được.
-4. **Watchdog + pod bị treo (không chết)** → lock không bao giờ nhả.
+4. **Watchdog + luồng nghiệp vụ bị kẹt** → JVM vẫn sống nên lock được gia hạn mãi.
 5. **Lock trong `@Transactional`**: nhả lock **trước** khi commit → luồng khác vào và đọc dữ liệu chưa commit. Thứ tự đúng: acquire → transaction → commit → release.
 6. **Lock trên Redis Cluster mà không hash tag** → lock key và data key khác slot; không vấn đề về tính đúng đắn của lock, nhưng Lua đa key sẽ fail.
 7. **Không có metric** → không biết lock đang bị tranh chấp cho đến khi khách hàng phàn nàn.
 
 ---
 
-## 7. Câu hỏi tự kiểm tra
+## 7. Case production
 
-1. Vì sao release lock phải dùng Lua? Mô tả kịch bản hỏng nếu dùng `GET` rồi `DEL`.
+### 7.1 Kleppmann và antirez, 2016: một cuộc tranh luận thay cho một sự cố
+
+Chúng tôi không tìm được postmortem công khai nào đủ chi tiết về mất tiền do Redis lock. Thứ gần nhất với bằng chứng là cuộc tranh luận này và một phép thử của Jepsen.
+
+**Bối cảnh.** Kleppmann viết bài phê bình Redlock ngày 08/02/2016; antirez trả lời ngay sau đó. Cả hai bài đều nên đọc trọn.
+
+**Cơ chế đang tranh cãi.** Kleppmann dựng chuỗi sau, và nó không cần Redis hỏng:
+
+1. Client 1 lấy lock, rồi đứng hình (GC, hết CPU, hoặc gói tin kẹt trên mạng).
+2. Lock hết hạn. Client 2 lấy lock, ghi dữ liệu.
+3. Client 1 tỉnh lại, ghi đè.
+
+"Kiểm tra lại lock ngay trước khi ghi" không cứu được: khoảng dừng có thể xảy ra **giữa** kiểm tra và ghi. Ông dẫn một sự cố có thật ở GitHub, nơi gói tin bị giữ trong mạng khoảng 90 giây.
+
+**Hai bên đồng ý ở đâu.** Khoảng dừng *sau khi* đã có lock là vấn đề của mọi lock tự hết hạn, không riêng Redlock. Muốn an toàn thì tài nguyên cuối phải tự kiểm tra.
+
+**Bằng chứng thực nghiệm.** Jepsen thử lock của etcd, một hệ nhất quán mạnh, và vẫn làm mất cập nhật được. Chi tiết ở [bài lock của bộ Distributed Systems](../distributed-systems/05-distributed-lock.md#7-case-production).
+
+**Áp vào hệ thống của bạn.** Với mỗi lock đang có trong code, viết ra một câu: *"nếu hai tiến trình cùng vào, hậu quả là ..."*.
+
+- Hậu quả là tốn công làm hai lần: giữ nguyên, thêm metric.
+- Hậu quả là sai dữ liệu hoặc mất tiền: tìm câu `UPDATE ... WHERE` hoặc `UNIQUE` chặn ở tầng dưới. Không có thì đó là việc cần làm tuần này, và đổi sang Redlock không giải quyết được.
+
+**Tự tái hiện:** [lab 2](18-lab.md) cho hai tiến trình cùng giữ một lock sau failover.
+
+---
+
+## 8. Câu hỏi tự kiểm tra
+
+1. Vì sao release lock phải nguyên khối (`DELEX ... IFEQ` hoặc Lua)? Mô tả kịch bản hỏng nếu dùng `GET` rồi `DEL`.
 2. Giải thích vì sao không TTL nào an toàn tuyệt đối trước process pause.
 3. Fencing token hoạt động thế nào và **ai** là người thực thi nó?
 4. Redisson watchdog giải quyết vấn đề gì và **không** giải quyết vấn đề gì?
 5. Bạn cần đảm bảo một khoản vay không bị giải ngân hai lần. Thiết kế đầy đủ, chỉ rõ lớp nào đảm bảo tính đúng đắn.
 6. Khi nào Redlock là lựa chọn hợp lý? (Câu trả lời trung thực: hiếm khi — giải thích tại sao.)
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Martin Kleppmann, [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html) (08/02/2016)
+- antirez, [Is Redlock safe?](http://antirez.com/news/101)
+- Redis, [Distributed locks with Redis](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/)
+- Redis, lệnh [DELEX](https://redis.io/docs/latest/commands/delex/); Valkey, lệnh [DELIFEQ](https://valkey.io/commands/delifeq/)
+- Redisson, [Locks and synchronizers](https://github.com/redisson/redisson/blob/master/docs/data-and-services/locks-and-synchronizers.md): watchdog mặc định 30 giây

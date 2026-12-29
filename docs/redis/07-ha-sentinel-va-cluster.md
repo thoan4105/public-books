@@ -10,9 +10,12 @@ Hai giải pháp giải quyết **hai bài toán khác nhau**. Nhầm lẫn đi�
 | Multi-key | Đầy đủ | Chỉ trong cùng slot |
 | Độ phức tạp client | Thấp (hỏi Sentinel địa chỉ master) | Cao (routing, MOVED/ASK) |
 
-**Quy tắc chọn:** nếu dataset vừa RAM một node (< ~50GB là ngưỡng thực dụng) → Sentinel. Nếu không vừa, hoặc write throughput vượt 1 core → Cluster.
+**Quy tắc chọn:** nếu dataset vừa RAM một node, và thời gian fork cùng full resync của node đó còn chấp nhận được → Sentinel. Nếu không vừa, hoặc write throughput vượt 1 core → Cluster.
 
 ---
+
+!!! info "Phiên bản"
+    Đối chiếu với Redis 8.10.3 và Lettuce 7.8 (Spring Boot 4.2). Khác bản cũ: di chuyển slot nguyên khối bằng `CLUSTER MIGRATION` (8.4) và cách Lettuce tự cập nhật topology (từ 7.0).
 
 ## PHẦN A — SENTINEL
 
@@ -34,7 +37,7 @@ Ví dụ 5 Sentinel, `quorum 2`: 2 Sentinel đủ để tuyên bố ODOWN, nhưn
 
 **Chọn replica để promote**, theo thứ tự: loại replica bị disconnect lâu → `replica-priority` thấp nhất (0 = không bao giờ promote) → `replication offset` lớn nhất → `run_id` nhỏ nhất.
 
-Sau failover, Sentinel `SLAVEOF` các replica còn lại trỏ về master mới, và ghi lại config vào file của chính nó.
+Sau failover, Sentinel gửi `REPLICAOF` cho các replica còn lại trỏ về master mới, và ghi lại config vào file của chính nó.
 
 ## A.2 Yêu cầu triển khai
 
@@ -44,8 +47,8 @@ Sau failover, Sentinel `SLAVEOF` các replica còn lại trỏ về master mới
 
 ## A.3 Bẫy Sentinel
 
-1. **Split-brain**: master cũ bị cô lập nhưng vẫn sống, client cũ vẫn ghi vào nó. Khi mạng hồi phục, master cũ bị demote thành replica và **toàn bộ write trong khoảng đó bị xoá** (nó full resync từ master mới). Giảm thiểu bằng `min-replicas-to-write 1` + `min-replicas-max-lag 10` trên **mọi** node.
-2. **`down-after-milliseconds` quá thấp** (ví dụ 1000) → failover giả khi GC pause hoặc network jitter. 5000–30000 tuỳ SLA.
+1. **Split-brain**: master cũ bị cô lập nhưng vẫn sống, client cũ vẫn ghi vào nó. Khi mạng hồi phục, master cũ bị demote thành replica và **toàn bộ write trong khoảng đó bị xoá** (nó full resync từ master mới). Giảm thiểu bằng `min-replicas-to-write 1` + `min-replicas-max-lag 10` trên **mọi** node: master bị cô lập sẽ ngừng nhận ghi sau khoảng 10 giây, nên phần bị mất có giới hạn.
+2. **`down-after-milliseconds` quá thấp** (ví dụ 1000) → failover giả khi GC pause hoặc network jitter. Mặc định 30000; giảm xuống thì phải thử với tải thật.
 3. **Client không reconnect đúng** sau failover → treo cho đến khi TCP timeout. Cấu hình timeout ở tầng socket, đừng dựa vào TCP keepalive mặc định (2 giờ).
 4. **Trong K8s**, Pod IP đổi sau restart nhưng Sentinel cache địa chỉ cũ → cần `announce-ip`/`announce-port` hoặc dùng Redis Operator.
 5. **Sentinel không quản lý được nhiều master độc lập tốt** nếu bạn không đặt tên rõ ràng; và Sentinel **không** shard.
@@ -72,22 +75,24 @@ Sau failover, Sentinel `SLAVEOF` các replica còn lại trỏ về master mới
 - **ASK**: slot đang **migrate**, key này đã chuyển → client gửi `ASKING` + lệnh tới node đích, **không** cập nhật slot map (vì chỉ tạm thời).
 - **CROSSSLOT**: lệnh đa key mà các key khác slot → **lỗi**, không tự động xử lý.
 
-Client tốt (Lettuce cluster, JedisCluster, Redisson) cache slot map và refresh khi gặp MOVED hoặc theo chu kỳ. Cấu hình `topologyRefreshOptions` trong Lettuce là việc bắt buộc — mặc định Lettuce **không** tự refresh periodic, chỉ refresh adaptive khi gặp MOVED.
+Client tốt (Lettuce cluster, JedisCluster, Redisson) cache slot map và refresh khi gặp MOVED hoặc theo chu kỳ. Với Lettuce, từ bản 7.0 mọi **adaptive trigger** (MOVED, ASK, mất kết nối nhiều lần...) được bật sẵn; refresh theo **chu kỳ** thì vẫn tắt. Bản 6.x trở về trước tắt cả hai, nên phải tự bật. Chi tiết ở [bài 13](13-java-client-spring-data.md).
 
 ## B.3 Resharding
 
-`CLUSTER SETSLOT <slot> MIGRATING/IMPORTING` + `MIGRATE` từng key. Mỗi key được chuyển bằng lệnh `MIGRATE` **đồng bộ và atomic** (serialize → gửi → xoá ở nguồn).
+Cách cổ điển: `CLUSTER SETSLOT <slot> MIGRATING/IMPORTING` + `MIGRATE` từng key. Mỗi key được chuyển bằng lệnh `MIGRATE` **đồng bộ và atomic** (serialize → gửi → xoá ở nguồn).
 
-Rủi ro: một key 500MB làm `MIGRATE` block cả hai node trong nhiều giây, có thể timeout và để lại trạng thái dở dang. **Big key là kẻ thù số một của Cluster.**
+Rủi ro: một key 500MB làm `MIGRATE` block cả hai node trong nhiều giây, có thể timeout và để lại trạng thái dở dang. **Big key là kẻ thù của Cluster.**
+
+**Từ Redis 8.4** có `CLUSTER MIGRATION IMPORT <slot đầu> <slot cuối>`, gửi tới node đích. Cả dải slot được chép sang bằng cơ chế giống replication rồi mới đổi chủ một lần, nên không còn giai đoạn key nằm rải hai nơi và ít ASK hơn. Lệnh trả về một ID; theo dõi bằng `CLUSTER MIGRATION STATUS`. Big key vẫn tốn bộ nhớ và vẫn không chia nhỏ được.
 
 ## B.4 Những gì bạn MẤT khi dùng Cluster
 
 Đây là phần các bài viết giới thiệu hay bỏ qua:
 
-- **Chỉ có database 0.** `SELECT` không dùng được.
+- **Chỉ có database 0.** (Valkey 9 thì cho phép nhiều database trong cluster.)
 - **Lệnh đa key** (`MGET`, `MSET`, `SINTER`, `SUNIONSTORE`, `ZUNIONSTORE`, `RENAME`, `SMOVE`, `BITOP`) chỉ hoạt động khi cùng slot.
 - **Transaction (`MULTI`)** và **Lua script** chỉ trong một slot.
-- **Pub/Sub**: RESP2 broadcast message tới **mọi node** (tốn băng thông). Redis 7 có `SSUBSCRIBE` (sharded pub/sub) giới hạn theo slot — nên dùng.
+- **Pub/Sub**: RESP2 broadcast message tới **mọi node** (tốn băng thông). Từ Redis 7 có `SSUBSCRIBE` (sharded pub/sub) giới hạn theo slot — nên dùng.
 - **`KEYS`, `SCAN`, `DBSIZE`, `FLUSHALL`** chỉ tác động lên node được gọi → phải fan-out thủ công.
 - **Availability**: mặc định `cluster-require-full-coverage yes` → mất một shard không có replica = **toàn cluster ngừng phục vụ**. Đặt `no` nếu bạn muốn degrade một phần.
 
@@ -109,17 +114,17 @@ Cluster vẫn dùng **async replication** trong mỗi shard. Mọi vấn đề m
 | Proxy (Envoy/twemproxy) | N node | N core | Tuỳ | Hạn chế | Trung bình–cao |
 | Managed (ElastiCache/MemoryDB/Cloud Memorystore) | Tuỳ | Tuỳ | Nhà cung cấp | Tuỳ | Thấp, chi phí cao |
 
-**Đáng lưu ý: AWS MemoryDB** dùng multi-AZ transaction log để đạt **durability strongly consistent** — đây là câu trả lời cho "tôi cần Redis API nhưng không được mất write". Đổi lại: đắt và latency write cao hơn ElastiCache đáng kể.
+**Đáng lưu ý: AWS MemoryDB** dùng multi-AZ transaction log để đạt **durability strongly consistent** — đây là câu trả lời cho "tôi cần Redis API nhưng không được mất write". Đổi lại: AWS nêu latency ghi ở mức vài mili giây (single-digit), so với đọc ở mức micro giây.
 
 ---
 
 ## D. Best practices
 
 - Bắt đầu bằng **Sentinel**. Chỉ chuyển sang Cluster khi có lý do định lượng (RAM hoặc CPU), không phải vì "cho hiện đại".
-- Nếu chắc chắn sẽ lên Cluster, **thiết kế key với hash tag ngay từ đầu**, và **cấm** lệnh đa key trong code review. Chuyển từ non-cluster sang cluster sau này là dự án nhiều tháng.
+- Nếu chắc chắn sẽ lên Cluster, **thiết kế key với hash tag ngay từ đầu**, và **cấm** lệnh đa key trong code review. Chuyển từ non-cluster sang cluster sau này là đổi mô hình lập trình, không phải đổi cấu hình.
 - Mỗi shard **phải** có ít nhất 1 replica ở AZ khác. Cluster không replica = cluster không HA.
 - Số shard nên là số có thể chia đôi/nhân đôi thuận tiện; đừng bắt đầu với 3 shard rồi phải reshard sang 4.
-- Test failover định kỳ trong staging (`DEBUG SLEEP`, `CLUSTER FAILOVER`, kill -9 node) — failover chưa test = failover không tồn tại.
+- Test failover định kỳ trong staging (`CLUSTER FAILOVER`, `kill -9`, ngắt mạng container; `DEBUG SLEEP` thì phải bật `enable-debug-command` trước) — failover chưa test = failover không tồn tại.
 - Theo dõi `cluster_state`, `cluster_slots_pfail`, `cluster_known_nodes`.
 
 ## E. Bẫy production
@@ -127,11 +132,37 @@ Cluster vẫn dùng **async replication** trong mỗi shard. Mọi vấn đề m
 1. **Cluster 3 master, không replica** → mất 1 node = mất 1/3 dữ liệu và cả cluster từ chối phục vụ.
 2. **Hot slot**: một key cực nóng (ví dụ `config:global`) làm một shard chịu 80% traffic. Sharding không giải quyết hot key — phải replicate key đó ra nhiều key hoặc cache local.
 3. **Hash tag dùng sai** khiến tất cả key rơi vào một slot (`{app}:user:1`, `{app}:user:2`...) → cluster degenerate thành single node.
-4. **Lettuce không refresh topology** sau failover → treo cho đến khi restart app.
+4. **Client không cập nhật topology** sau failover (Lettuce 6.x không cấu hình, hoặc client khác) → lỗi cho đến khi restart app.
 5. **`cluster-node-timeout` quá thấp** → failover giả hàng loạt khi có network jitter.
 6. **Migrate slot khi có big key** → timeout, slot ở trạng thái `importing` treo, phải can thiệp thủ công.
 
-## F. Câu hỏi tự kiểm tra
+## F. Case production
+
+### F.1 Grab, 2019: một replica chết, 95% lời gọi thất bại
+
+**Bối cảnh.** Apollo giữ trạng thái của tài xế và nằm trên đường đi của gần như mọi request đặt xe. Dữ liệu ở một Redis Cluster trên ElastiCache: 3 shard, mỗi shard 2 replica. Lệnh đọc được đẩy hết sang replica. Ngày 15/02/2019.
+
+**Triệu chứng.** **Một** replica hỏng. Trong một phút, cứ khoảng 21 lời gọi tới Apollo thì chỉ 1 thành công. Ghi không bị ảnh hưởng.
+
+**Cơ chế.** Cluster làm đúng việc của nó: 8 trên 9 node vẫn sống, dữ liệu vẫn đủ. Lỗi nằm ở phía client, ba lớp chồng lên nhau:
+
+1. Mỗi request gửi một **pipeline** gồm nhiều `HMGET`. Client Go chia pipeline theo node, gửi song song.
+2. Phần rơi vào node chết bị lỗi. Thư viện bọc ngoài thấy có một lỗi thì coi **cả pipeline** thất bại, vứt luôn các kết quả đã lấy được. Pipeline càng nhiều key thì càng chắc có ít nhất một key trúng node chết.
+3. Client chỉ cập nhật danh sách node **mỗi phút một lần**, nên tiếp tục gửi tới node chết suốt khoảng đó.
+
+**Cách xử lý.** Kiểm tra lỗi của **từng lệnh** trong pipeline thay vì lỗi chung; cho client chọn node theo latency để tránh node chết; cập nhật topology ngay khi gặp lỗi.
+
+**Áp vào hệ thống của bạn.**
+
+- Tìm chỗ dùng `executePipelined`, `MGET` nhiều slot hoặc `Future.allOf`. Hỏi: nếu 1 trên 50 key lỗi, 49 key kia có được dùng không?
+- Tắt thử một **replica** ở staging trong lúc bơm tải. Nhiều đội chỉ thử tắt master.
+- Kiểm tra phiên bản client và cấu hình cập nhật topology.
+
+**Giới hạn.** Case này là client Go và phiên bản năm 2019. Lettuce hay Jedis xử lý khác; điều cần mang về là *phép thử*, không phải kết luận rằng client nào cũng bị.
+
+---
+
+## G. Câu hỏi tự kiểm tra
 
 1. Phân biệt `quorum` và `majority` trong Sentinel. Với 5 Sentinel và `quorum 2`, nhánh có 2 Sentinel bị cô lập có failover được không?
 2. Vì sao 16384 slot mà không phải 65536?
@@ -139,3 +170,16 @@ Cluster vẫn dùng **async replication** trong mỗi shard. Mọi vấn đề m
 4. Cluster có giải quyết được hot key không? Nếu không thì giải quyết bằng gì?
 5. Bạn có 200GB dữ liệu và cần multi-key transaction trên toàn bộ. Thiết kế thế nào?
 6. Vì sao `cluster-require-full-coverage yes` là mặc định, và khi nào bạn nên đổi?
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Grab, [Preventing Pipeline Calls from Crashing Redis Clusters](https://engineering.grab.com/preventing-pipeline-calls-from-crashing-redis-clusters)
+- Redis, [Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/), [Sentinel](https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/)
+- Redis, lệnh [CLUSTER MIGRATION](https://redis.io/docs/latest/commands/cluster-migration/)
+- Lettuce, [ClusterTopologyRefreshOptions](https://github.com/redis/lettuce/blob/main/src/main/java/io/lettuce/core/cluster/ClusterTopologyRefreshOptions.java): các giá trị mặc định
+- AWS, [What is MemoryDB](https://docs.aws.amazon.com/memorydb/latest/devguide/what-is-memorydb.html)
+- Valkey, [Introducing Valkey 9.0](https://valkey.io/blog/introducing-valkey-9/)

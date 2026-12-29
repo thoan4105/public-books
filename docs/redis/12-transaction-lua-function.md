@@ -1,5 +1,8 @@
 # 12 — Transaction, Lua và Function: ranh giới của atomicity
 
+!!! info "Phiên bản"
+    Đối chiếu với Redis 8.10.3. Khác bản cũ: nhiều việc trước đây phải viết Lua nay có lệnh sẵn: `DELEX ... IFEQ` và `SET ... IFEQ` (8.4), `INCREX` (8.8).
+
 ## 1. Khái niệm: "transaction" của Redis không phải transaction của DB
 
 `MULTI/EXEC` cho bạn:
@@ -40,6 +43,8 @@ Nếu bất kỳ key được WATCH bị **sửa bởi client khác** (kể cả
 
 Cơ chế nội bộ: mỗi key có danh sách client đang watch; bất kỳ lệnh nào chạm key sẽ đánh dấu `CLIENT_DIRTY_CAS` cho các client đó.
 
+Nếu chỉ cần "ghi khi giá trị chưa đổi" trên một key, từ 8.4 có `SET key <mới> IFEQ <cũ>`: một lệnh, không cần `WATCH`.
+
 Nhược điểm: dưới contention cao, retry loop bão hoà (livelock) và tốn 2+ RTT mỗi lần. Với hot key, Lua tốt hơn nhiều.
 
 ### 2.2 Lua script
@@ -53,7 +58,7 @@ Nhược điểm: dưới contention cao, retry loop bão hoà (livelock) và t�
 local avail = tonumber(redis.call('HGET', KEYS[1], 'available'))
 local amt = tonumber(ARGV[1])
 if avail == nil or avail < amt then return -1 end
-redis.call('HINCRBYFLOAT', KEYS[1], 'available', -amt)
+redis.call('HINCRBY', KEYS[1], 'available', -amt)   -- số nguyên, đơn vị đồng
 redis.call('HINCRBY', KEYS[1], 'version', 1)
 return 1
 ```
@@ -75,7 +80,7 @@ Khắc phục nhược điểm của `EVAL`:
 redis.register_function('deduct_limit', function(keys, args)
   local avail = tonumber(redis.call('HGET', keys[1], 'available'))
   if avail == nil or avail < tonumber(args[1]) then return -1 end
-  redis.call('HINCRBYFLOAT', keys[1], 'available', -args[1])
+  redis.call('HINCRBY', keys[1], 'available', -tonumber(args[1]))
   return 1
 end)
 ```
@@ -115,7 +120,7 @@ Function là cách đúng cho logic dùng lâu dài. Nhưng cẩn thận với a
 **Nhưng câu hỏi kiến trúc quan trọng hơn:** hạn mức tín dụng có nên nằm trong Redis không? Nếu Redis mất giá trị này khi failover, khách hàng có thể vay vượt hạn mức. Thiết kế đúng:
 
 - **PostgreSQL là nguồn chân lý**, dùng `UPDATE ... WHERE available >= :amt` (conditional update atomic, trả về số row affected).
-- Redis chỉ để **kiểm tra sơ bộ nhanh** (reject sớm 95% trường hợp rõ ràng không đủ), giảm tải DB.
+- Redis chỉ để **kiểm tra sơ bộ nhanh** (từ chối sớm những trường hợp rõ ràng không đủ), giảm tải DB.
 - Reconcile định kỳ.
 
 Đây lại là nguyên tắc từ file 04: **Redis để tối ưu, DB để đảm bảo.**
@@ -126,13 +131,15 @@ Function là cách đúng cho logic dùng lâu dài. Nhưng cẩn thận với a
 
 ## 4. Best practices
 
+- Trước khi viết script, xem đã có lệnh sẵn chưa: nhả lock (`DELEX ... IFEQ`), đếm có trần (`INCREX`), đặt nhiều key kèm TTL (`MSETEX`).
 - Script phải **ngắn và O(1) hoặc O(log N)**. Không loop trên tập dữ liệu lớn trong Lua.
 - Không bao giờ gọi lệnh chặn (`BLPOP`) hay ngủ trong script.
 - Khai báo **mọi** key qua `KEYS[]`, kể cả khi chạy single node — để sẵn sàng cho Cluster.
-- Version hoá script trong repo, có unit test (dùng embedded Redis hoặc Testcontainers).
+- Version hoá script trong repo, có unit test (dùng Testcontainers với đúng phiên bản production).
 - Trả về giá trị có ngữ nghĩa rõ (`1/0/-1`) thay vì ném lỗi; xử lý lỗi ở Java dễ hơn.
 - Chú ý kiểu số: Lua dùng double; số nguyên lớn (>2^53) sẽ mất chính xác. Với tiền, dùng **integer đơn vị nhỏ nhất (đồng)** hoặc xử lý dưới dạng string.
 - `redis.call` ném lỗi và abort script; `redis.pcall` trả về lỗi để bạn tự xử lý. Chọn có ý thức.
+- **Vá Redis đều đặn, và chỉ cho quyền `EVAL` với user thật sự cần.** Bộ máy Lua từng có nhiều lỗ hổng nghiêm trọng, ví dụ CVE-2025-49844: một script Lua có thể dẫn tới chạy mã từ xa.
 
 ## 5. Bẫy production
 
@@ -145,7 +152,29 @@ Function là cách đúng cho logic dùng lâu dài. Nhưng cẩn thận với a
 7. **Dùng `redis.call('TIME')` rồi giả định script deterministic** trên Redis cũ (<5) với replication kiểu script → dữ liệu phân kỳ giữa master và replica.
 8. **Logic nghiệp vụ phức tạp trong Function** → không ai dám sửa, không test được.
 
-## 6. Câu hỏi tự kiểm tra
+## 6. Case production
+
+Chúng tôi không tìm được case công khai nào về script Lua làm treo Redis mà đủ chi tiết và có tên tổ chức, nên bài này không có case. Hai thứ thay thế:
+
+- [Figma, 2017](10-rate-limiting-va-counter.md#7-case-production) loại token bucket vì đọc và ghi là hai bước rời nhau. Đó chính là bài toán "đọc rồi quyết định" ở mục 2.4.
+- Tự làm Redis treo trong một container bỏ đi, để biết nó trông thế nào trước khi gặp thật:
+
+```bash
+docker run -d --rm --name redis-thu redis:8.10.3
+docker exec redis-thu redis-cli EVAL "while true do end" 0 &
+sleep 6
+docker exec redis-thu redis-cli PING          # BUSY ...
+docker exec redis-thu redis-cli SCRIPT KILL   # được, vì script chưa ghi gì
+docker stop redis-thu
+```
+
+Chờ 6 giây vì `busy-reply-threshold` mặc định là 5.000 ms. Trong 5 giây đầu, `PING` không báo lỗi mà chỉ **đứng im**.
+
+**Kiểm tra ngay trên hệ thống của bạn:** `INFO commandstats` rồi xem dòng `cmdstat_eval`, `cmdstat_evalsha`, `cmdstat_fcall`: `usec_per_call` cao bất thường là script cần xem lại.
+
+---
+
+## 7. Câu hỏi tự kiểm tra
 
 1. `MULTI` gồm 5 lệnh, lệnh thứ 3 lỗi runtime. Điều gì xảy ra với lệnh 1,2 và 4,5? Vì sao Redis chọn thiết kế này?
 2. Vì sao `WATCH` không phù hợp cho hot key mà Lua thì phù hợp?
@@ -153,3 +182,13 @@ Function là cách đúng cho logic dùng lâu dài. Nhưng cẩn thận với a
 4. Script của bạn chạy 10 giây và đã ghi dữ liệu. Bạn còn lựa chọn nào?
 5. So sánh Function với stored procedure của RDBMS — ưu điểm và rủi ro tổ chức.
 6. Viết Lua an toàn cho "trừ hạn mức" và giải thích vì sao bạn vẫn không nên đặt hạn mức trong Redis.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Redis, lệnh [DELEX](https://redis.io/docs/latest/commands/delex/), [SET](https://redis.io/docs/latest/commands/set/), [INCREX](https://redis.io/docs/latest/commands/increx/)
+- Redis, [8.0 release notes](https://redis.io/docs/latest/operate/oss_and_stack/stack-with-enterprise/release-notes/redisce/redisos-8.0-release-notes/): các bản vá CVE về Lua
+- Redis 8.10, [redis.conf](https://raw.githubusercontent.com/redis/redis/8.10/redis.conf): `busy-reply-threshold`

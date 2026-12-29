@@ -1,5 +1,8 @@
 # 01 — Consistency Models
 
+!!! info "Phiên bản"
+    Đã rà lại ngày 2026-12-29 theo các tài liệu gốc ghi ở cuối bài. Ví dụ dùng PostgreSQL 19 và MariaDB. Số độ trễ mạng là bậc độ lớn để suy luận, hãy đo trên hạ tầng của bạn.
+
 ## 1. Khái niệm
 
 ### 1.1. Ba chữ "Consistency" khác nhau hoàn toàn
@@ -31,7 +34,7 @@ Linearizability  (mạnh nhất, cấp single-object)
       ↑
 Sequential Consistency
       ↑
-Causal Consistency  ← ranh giới quan trọng: mạnh nhất mà vẫn available khi partition
+Causal Consistency  ← ranh giới quan trọng: từ đây trở lên không thể available khi partition
       ↑
 Session Guarantees (read-your-writes, monotonic reads, ...)
       ↑
@@ -95,7 +98,12 @@ Quan hệ happens-before của Lamport:
 - V1 ≤ V2 ở mọi thành phần ⇒ V1 xảy ra trước
 - Không so sánh được ⇒ **concurrent** ⇒ conflict, cần giải quyết (LWW, merge, CRDT, hoặc trả về cả hai cho ứng dụng như Riak sibling)
 
-**Tại sao causal quan trọng:** đây là **mô hình mạnh nhất còn duy trì được availability khi network partition** (kết quả của Mahajan et al.). Nó là điểm ngọt lý thuyết. Trong thực tế ít hệ thương mại triển khai đầy đủ vì chi phí metadata (vector tăng theo số writer) và khó tích hợp với transaction.
+**Tại sao causal quan trọng:** nó nằm sát ranh giới của những gì còn available khi mạng bị chia cắt. Nói chặt chẽ, có hai điều kiện đi kèm:
+
+- Causal là *sticky available*: client phải bám một server. Đổi server giữa chừng thì bảo đảm này mất.
+- Kết quả của Mahajan và cộng sự nói về **real-time causal**, một biến thể mạnh hơn chút: đó là mức mạnh nhất cho hệ luôn available và hội tụ một chiều.
+
+Trong thực tế ít hệ thương mại triển khai đầy đủ vì chi phí metadata (vector tăng theo số writer) và khó tích hợp với transaction.
 
 **HLC (Hybrid Logical Clock):** kết hợp wall clock + counter logic. Cho ra timestamp vừa gần thời gian thật (dễ debug, dễ TTL) vừa đảm bảo nếu A → B thì HLC(A) < HLC(B). CockroachDB, MongoDB (từ 3.6) dùng HLC. Đây là kỹ thuật rất đáng biết cho hệ thống có event ordering.
 
@@ -113,7 +121,7 @@ Nhóm bảo đảm "vừa đủ dùng" cho ứng dụng web/mobile, định ngh�
 **Cách hiện thực rẻ nhất trong production:**
 
 - **Sticky routing**: trong N giây sau khi ghi, route read của session đó về primary. Đơn giản, hiệu quả, dùng được ngay với Spring `@Transactional(readOnly=true)` + custom `AbstractRoutingDataSource`.
-- **LSN token**: sau khi ghi, primary trả về LSN (PostgreSQL: `pg_current_wal_lsn()`). Client gửi kèm LSN ở request sau; replica so `pg_last_wal_replay_lsn()`, nếu chưa tới thì chờ hoặc chuyển về primary. Chính xác hơn sticky, nhưng cần truyền token xuyên qua các tầng.
+- **LSN token**: sau khi ghi, primary trả về LSN (PostgreSQL: `pg_current_wal_lsn()`). Client gửi kèm LSN ở request sau; replica so `pg_last_wal_replay_lsn()`, nếu chưa tới thì chờ hoặc chuyển về primary. PostgreSQL 19 có sẵn lệnh `WAIT FOR LSN` cho việc này, xem [Replication và read replica](../database-internals/05-phan-tan/05-01-replication-va-read-replica.md). Chính xác hơn sticky, nhưng cần truyền token xuyên qua các tầng.
 
 ### 2.5. Eventual Consistency
 
@@ -150,9 +158,14 @@ Replica lag 300 ms. CSKH thấy số dư cũ, báo khách "chưa giải ngân". 
 
 ### 3.2. Kiểm tra hạn mức tín dụng — cần serializable, không chỉ linearizable
 
-`CreditFacility` có hạn mức 500tr. Hai đơn vay 300tr được duyệt đồng thời. Mỗi transaction đọc `used = 0`, thấy còn chỗ, cùng ghi.
+`CreditFacility` có hạn mức 500tr. Hai đơn vay 300tr được duyệt đồng thời. Mỗi transaction đọc `used = 0`, thấy còn chỗ, cùng ghi `used = 300`.
 
-Đây **không phải** vấn đề replication — nó xảy ra ngay cả trên một PostgreSQL đơn lẻ ở mức `READ COMMITTED`. Đây là **write skew**, thuộc trục isolation chứ không phải trục consistency-model. Cách chữa (xem thêm bài 05):
+Đây **không phải** vấn đề replication — nó xảy ra ngay cả trên một PostgreSQL đơn lẻ ở mức `READ COMMITTED`. Đây là vấn đề isolation, không phải consistency model. Tên của nó tùy cách lưu:
+
+- Cả hai cùng ghi đè cột `used` trên **một** dòng: **lost update**. `REPEATABLE READ` của PostgreSQL chặn được (transaction sau báo lỗi 40001).
+- Mỗi đơn `INSERT` một dòng khoản vay **riêng** rồi hạn mức được tính bằng `SUM`: **write skew**. `REPEATABLE READ` để lọt, phải dùng `SERIALIZABLE` hoặc khóa dòng facility.
+
+Cách chữa (xem thêm [bài 05](05-distributed-lock.md)):
 
 | Cách | Cơ chế | Đánh giá |
 |---|---|---|
@@ -236,11 +249,36 @@ Consumer xử lý `LoanUpdated(v1)` lỗi → đẩy sang retry topic. Trong lú
 *Chữa:* mọi update mang version, consumer chỉ áp dụng nếu `event.version > current.version` (áp dụng có điều kiện, tự nhiên idempotent + chống đảo thứ tự).
 
 **5. Đo replication lag sai.**
-Dùng chênh lệch timestamp giữa primary và replica → phụ thuộc clock skew. Đúng hơn: dùng LSN byte-lag (`pg_wal_lsn_diff`) với PostgreSQL, `Seconds_Behind_Master` chỉ để tham khảo với MariaDB (nó = 0 sai khi replica idle hoặc khi replication thread đã chết).
+Dùng chênh lệch timestamp giữa primary và replica → phụ thuộc clock skew. Đúng hơn: dùng LSN byte-lag (`pg_wal_lsn_diff`) với PostgreSQL, `Seconds_Behind_Master` chỉ để tham khảo với MariaDB: nó bằng 0 khi replica đang rảnh, và vẫn có thể bằng 0 khi kết nối tới primary đã đứt mà luồng nhận chưa phát hiện ra.
 
 ---
 
-## 7. Câu hỏi Senior / Architect
+## 7. Case production
+
+### Jepsen và Amazon RDS for PostgreSQL 17.4, 2025: hai replica kể hai câu chuyện
+
+**Bối cảnh.** RDS multi-AZ cluster cho một endpoint ghi (primary) và một endpoint đọc (các secondary). Replication là đồng bộ: commit chỉ trả về khi dữ liệu đã bền trên primary và ít nhất một secondary. Mức cô lập cao nhất dùng được trên mọi endpoint là `REPEATABLE READ`, tức Snapshot Isolation.
+
+**Triệu chứng.** Cụm hoàn toàn khỏe, không ai gây lỗi, tải khoảng 150 transaction ghi và 1600 transaction đọc mỗi giây. Vài phút lại có một lần hai transaction bất đồng về **thứ tự** của hai lần ghi độc lập: bên này thấy A mà chưa thấy B, bên kia thấy B mà chưa thấy A. Hiện tượng này tên là Long Fork, và Snapshot Isolation cấm nó. Mọi bản được thử, từ 13.15 tới 17.4, đều có.
+
+**Cơ chế.** Primary quyết định thứ tự transaction trở nên thấy được bằng một khóa trong bộ nhớ. Secondary thì theo thứ tự bản ghi trong WAL. Hai thứ tự này có thể khác nhau. Replication đồng bộ không giúp được: nó bảo đảm dữ liệu *có mặt*, không bảo đảm mọi nơi thấy theo *cùng thứ tự*.
+
+**Cách xử lý.** Jepsen gợi ý: chỉ dùng endpoint ghi cho các transaction cần an toàn, hoặc bảo đảm mỗi transaction như vậy có ít nhất một lệnh ghi.
+
+**Áp vào hệ thống của bạn.** Tìm những chỗ dùng dữ liệu đọc từ replica để so sánh hai thực thể với nhau, ví dụ đối chiếu tổng tiền ở hai bảng:
+
+```java
+@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)  // đi replica
+public ReconcileResult reconcile(LocalDate d) { ... }
+```
+
+Với loại việc này, cho chạy trên primary, hoặc chấp nhận kết quả lệch thoáng qua và chạy lại trước khi mở case.
+
+**Giới hạn.** Jepsen ghi rõ đây là khảo sát ngắn. Bài test không gây lỗi và không failover. Nguyên nhân nằm ở PostgreSQL có replica đọc, không riêng gì RDS; một node PostgreSQL đơn không bị.
+
+---
+
+## 8. Câu hỏi Senior / Architect
 
 **Q1. Phân biệt linearizability và serializability.**
 Khung trả lời: linearizability là bảo đảm **recency** trên một object đơn lẻ, có ràng buộc real-time. Serializability là bảo đảm về **thứ tự tương đương tuần tự** của các transaction nhiều object, không ràng buộc real-time (một hệ Serializable có thể cho mọi transaction đọc snapshot từ 1 giờ trước và vẫn đúng định nghĩa). Kết hợp cả hai gọi là **strict serializable** — đây mới là thứ hầu hết người ta *nghĩ* là "strong consistency".
@@ -255,10 +293,21 @@ Câu hỏi bẫy: câu trả lời đúng không phải một model, mà là **b
 Khi cửa sổ không nhất quán có thể bị **khai thác**. Ví dụ: kiểm tra hạn mức eventual → khách bắn 20 request song song trong 200 ms → vay vượt hạn mức. Nghiệp vụ nói "trễ vài giây không sao" vì họ hình dung một người dùng bình thường, không phải kẻ tấn công hoặc một retry loop bị lỗi.
 
 **Q5. Vì sao causal consistency được coi là điểm ngọt lý thuyết?**
-Vì đó là mô hình mạnh nhất có thể duy trì availability dưới network partition. Mọi thứ mạnh hơn causal đều buộc phải hy sinh A khi P xảy ra. Trong thực tế nó ít được triển khai đầy đủ vì chi phí metadata và khó kết hợp với transaction nhiều object.
+Vì nó nằm sát ranh giới: lên tới sequential là phải hy sinh A khi P xảy ra. Đi kèm điều kiện client bám một server (sticky). Trong thực tế nó ít được triển khai đầy đủ vì chi phí metadata và khó kết hợp với transaction nhiều object.
 
 **Q6. Read-your-writes trong kiến trúc microservice có ý nghĩa gì, khi "session" trải trên nhiều service?**
 Nó trở thành bài toán **truyền ngữ cảnh nhân quả** (causal token / LSN / HLC) xuyên qua các hop. Nếu không truyền, mỗi service tự quyết định đọc primary hay replica và bảo đảm bị phá vỡ ở ranh giới service. Đây là lý do nhiều hệ thống tài chính đơn giản hóa bằng cách: mọi read trong luồng ghi đều đi primary.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Jepsen, [Amazon RDS for PostgreSQL 17.4](https://jepsen.io/analyses/amazon-rds-for-postgresql-17.4), 29/04/2025, cập nhật 03/05/2025
+- Jepsen, [Causal Consistency](https://jepsen.io/consistency/models/causal)
+- MySQL 8.4, [Checking Replication Status](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/replication-administration-status.html) (trường hợp độ trễ bằng 0 sai)
+- MariaDB, [SHOW REPLICA STATUS](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/show/show-replica-status)
 
 ---
 

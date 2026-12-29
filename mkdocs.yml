@@ -134,6 +134,7 @@ nav:
       - "11. Backpressure & Flow Control": distributed-systems/11-backpressure.md
       - "12. Case study: payment timeout": distributed-systems/12-case-study-payment-timeout.md
       - "13. Architect Playbook": distributed-systems/13-architect-playbook.md
+      - "14. Lab: tự gây lỗi": distributed-systems/14-lab.md
   - "Messaging và cache":
     - "Kafka trong production":
       - "Giới thiệu": kafka/README.md
@@ -195,9 +196,10 @@ nav:
       - "12. Transaction, Lua và Function": redis/12-transaction-lua-function.md
       - "13. Java client": redis/13-java-client-spring-data.md
       - "14. Observability và vận hành": redis/14-observability-ops.md
-      - "15. 12 sự cố Redis kinh điển": redis/15-production-failure-modes.md
+      - "15. Sự cố có thật và kịch bản minh hoạ": redis/15-production-failure-modes.md
       - "16. Quyết định kiến trúc": redis/16-architecture-decision.md
       - "17. Câu hỏi phỏng vấn Senior / Architect": redis/17-interview-senior-architect.md
+      - "18. Lab: tự gây lỗi": redis/18-lab.md
   - "Thiết kế và kiến trúc":
     - "Design Pattern từ bản chất":
       - "Giới thiệu": design-patterns-first-principles/README.md

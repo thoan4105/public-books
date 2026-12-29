@@ -2,6 +2,9 @@
 
 Redis có ba cơ chế messaging với **ba mô hình đảm bảo hoàn toàn khác nhau**. Chọn sai là nguồn của việc mất message âm thầm.
 
+!!! info "Phiên bản"
+    Đối chiếu với Redis 8.10.3 và Lettuce 7.8. Khác bản cũ: `XADD`/`XTRIM ... ACKED` và `XACKDEL` (8.2), `XREADGROUP ... CLAIM` (8.4), `XADD ... IDMP` chống ghi trùng (8.6), `XNACK` (8.8).
+
 ## 1. So sánh nền tảng
 
 | | Pub/Sub | List (queue) | Stream |
@@ -40,11 +43,13 @@ Vấn đề: `BRPOP` **lấy message ra khỏi list ngay**. Nếu consumer crash
 
 Cách đúng — **reliable queue pattern**:
 ```
-BLMOVE queue processing LEFT RIGHT 5     # atomic: lấy ra + đưa vào list "đang xử lý"
+BLMOVE queue processing RIGHT LEFT 5     # atomic: lấy ra + đưa vào list "đang xử lý"
 ... xử lý ...
 LREM processing 1 <message>              # ack thủ công
 ```
-Cộng thêm một job quét `processing` để phát hiện message treo quá lâu và đẩy lại `queue`. Lưu ý `LREM` là O(N) — list `processing` phải ngắn.
+Cộng thêm một job quét `processing` để phát hiện message treo quá lâu và đẩy lại `queue`. Producer `LPUSH` (đẩy vào bên trái) thì phải lấy từ bên **phải**; lấy nhầm `LEFT` là hàng đợi thành ngăn xếp, message cũ nằm mãi ở đáy.
+
+Lưu ý `LREM` là O(N) — list `processing` phải ngắn.
 
 (`RPOPLPUSH`/`BRPOPLPUSH` bị deprecated từ 6.2, thay bằng `LMOVE`/`BLMOVE`.)
 
@@ -71,21 +76,30 @@ for (var m : msgs) {
     catch (Exception e) { /* không ack → nằm trong PEL → sẽ được claim lại */ }
 }
 // Recovery loop định kỳ:
-redis.xautoclaim("stream:lead.assigned", "g1", "worker-3", Duration.ofMinutes(5), "0-0");
+redis.xautoclaim("stream:lead.assigned", XAutoClaimArgs.Builder.xautoclaim(
+        Consumer.from("g1", "worker-3"), Duration.ofMinutes(5), "0-0"));
 ```
+
+Từ Redis 8.4, `XREADGROUP ... CLAIM <ms>` làm cả hai việc trong một lệnh: lấy message mới và nhận lại message treo quá thời gian đó, nên không cần vòng recovery riêng. Từ 8.8, consumer sắp tắt có thể chủ động trả message bằng `XNACK` thay vì để nó chờ hết thời gian.
 
 **Trimming bắt buộc**: stream không tự xoá.
 
 - `XADD stream MAXLEN ~ 1000000 * ...` — dấu `~` cho phép trim gần đúng theo biên macro node → **rẻ hơn nhiều** so với trim chính xác.
 - `XTRIM stream MINID ~ <id>` — trim theo thời gian, thường hợp lý hơn theo số lượng.
 
-**Bẫy PEL:** message không bao giờ được ack (do consumer luôn lỗi khi xử lý) sẽ nằm trong PEL **mãi mãi**, và **trimming không xoá entry còn trong PEL** khỏi bộ nhớ một cách hiệu quả. Bạn phải có **dead letter**: sau N lần deliver (`XPENDING` cho biết `delivery_count`), chuyển message sang stream DLQ và `XACK` bản gốc.
+**Bẫy PEL:** message không bao giờ được ack (do consumer luôn lỗi khi xử lý) sẽ nằm trong PEL **mãi mãi**. Bạn phải có **dead letter**: sau N lần deliver (`XPENDING` cho biết `delivery_count`), chuyển message sang stream DLQ và `XACK` bản gốc.
+
+**Bẫy trim làm mất message:** `MAXLEN` và `MINID` mặc định xoá entry **kể cả khi nó chưa được ack**. ID vẫn còn trong PEL nhưng nội dung đã mất. Thử trên 8.10.3: ghi 3 entry, giao cả 3 cho consumer, `XTRIM s MAXLEN 1`, rồi đọc lại PEL: vẫn thấy đủ 3 ID, nhưng 2 ID không còn dữ liệu.
+
+- Từ 8.2: thêm `ACKED` (`XADD ... MAXLEN ~ 1000000 ACKED * ...`) để chỉ trim entry mà mọi group đã ack.
+- Bản cũ hơn: chọn ngưỡng lớn hơn hẳn độ trễ tệ nhất của consumer, và alert khi lag tiến gần ngưỡng.
+- Dùng `ACKED` thì một group bỏ hoang sẽ giữ stream lớn mãi. Xoá group không dùng nữa.
 
 ### 2.4 Stream vs Kafka — ranh giới quyết định
 
 | Tiêu chí | Redis Stream | Kafka |
 |---|---|---|
-| Latency | Thấp hơn (sub-ms) | ms |
+| Latency | Thấp hơn | Cao hơn, đổi lấy ghi theo lô |
 | Throughput | Cao, nhưng giới hạn 1 core/shard | Rất cao, scale theo partition |
 | Retention | Giới hạn bởi **RAM** | Đĩa, hàng TB, hàng tháng |
 | Durability | Async replication, có thể mất | Replication có ack (`acks=all`), rất bền |
@@ -97,27 +111,30 @@ redis.xautoclaim("stream:lead.assigned", "g1", "worker-3", Duration.ofMinutes(5)
 
 **Ranh giới thực dụng:**
 
-- Dùng **Redis Stream** cho: hàng đợi tác vụ nội bộ (job queue), event có vòng đời ngắn (phút–giờ), khi bạn **đã có Redis** và không muốn vận hành Kafka, throughput < ~100k msg/s.
+- Dùng **Redis Stream** cho: hàng đợi tác vụ nội bộ (job queue), event có vòng đời ngắn (phút–giờ), khi bạn **đã có Redis** và không muốn vận hành Kafka, và một core đủ cho throughput của bạn.
+- Cần hàng đợi tác vụ mà **đã có Kafka**: xem [share group](../kafka/14-share-groups.md), nó cho ack từng message giống Stream.
 - Dùng **Kafka** cho: event backbone giữa các bounded context, dữ liệu cần retention dài, event sourcing, CDC, khi nhiều team tiêu thụ độc lập, khi mất message là không chấp nhận được.
 
 Trong hệ thống lending: `LoanApplicationApproved` — event nghiệp vụ liên bounded context, cần audit, cần replay → **Kafka**. `SendSmsTask` — tác vụ nền, mất thì retry được → **Redis Stream** hoặc List là đủ.
 
-**Đừng dùng Redis Stream làm event store.** RAM đắt gấp ~20–50 lần đĩa; giữ 30 ngày event trong RAM là quyết định tài chính tồi.
+**Đừng dùng Redis Stream làm event store.** RAM đắt hơn đĩa rất nhiều; giữ 30 ngày event trong RAM hiếm khi đáng tiền.
 
 ---
 
 ## 3. Idempotency — điều kiện bắt buộc
 
-Cả ba cơ chế đều **at-least-once ở mức tốt nhất**. Consumer **bắt buộc** phải idempotent:
+Không cơ chế nào ở trên cho bạn exactly-once. Đã chọn at-least-once (List đúng cách, Stream) thì consumer **bắt buộc** phải idempotent:
 
 ```java
 // Dedup bằng chính Redis, TTL theo cửa sổ retry
-Boolean fresh = redis.set("dedup:" + msgId, "1", SetArgs.Builder.nx().ex(86400));
-if (fresh == null) return;   // đã xử lý
+String fresh = redis.set("dedup:" + msgId, "1", SetArgs.Builder.nx().ex(86400));
+if (fresh == null) return;   // đã thấy message này rồi
 handle(msg);
 ```
 
-Nhưng lưu ý: nếu process chết **giữa** `SET NX` và `handle()`, message bị đánh dấu đã xử lý mà thực ra chưa. Đúng hơn là: **làm cho chính thao tác nghiệp vụ idempotent** (upsert theo natural key, conditional update), thay vì dựa vào một cờ dedup bên ngoài.
+Nhưng lưu ý: nếu process chết **giữa** `SET NX` và `handle()`, message bị đánh dấu đã xử lý mà thực ra chưa. Đúng hơn là: **làm cho chính thao tác nghiệp vụ idempotent** (upsert theo natural key, conditional update), thay vì dựa vào một cờ dedup bên ngoài. Chi tiết ở [bài Idempotency](../distributed-systems/04-idempotency.md).
+
+Phía **ghi** cũng có thể trùng: producer timeout rồi gửi lại. Từ 8.6, `XADD ... IDMP <producer> <id>` để Redis bỏ qua lần ghi trùng.
 
 ---
 
@@ -140,7 +157,25 @@ Nhưng lưu ý: nếu process chết **giữa** `SET NX` và `handle()`, message
 6. **List queue tăng vô hạn** khi consumer chậm hơn producer → Redis OOM. Phải có giới hạn độ dài và chiến lược drop/backpressure.
 7. **`LREM` trên list processing dài** → O(N) block server.
 
-## 6. Câu hỏi tự kiểm tra
+## 6. Case production
+
+Không có case nào về Redis Stream đủ chi tiết để kể ở đây. Case gần nhất là **Slack**: hàng đợi job đặt trên Redis, database chậm lại, hàng đợi đầy RAM tới mức không lấy job ra được nữa vì thao tác lấy cũng cần thêm bộ nhớ. Kể ở [bài 5 của bộ Kafka](../kafka/05-downstream-va-ha-tang.md#8-case-production), vì cách họ sửa là đặt Kafka phía trước Redis.
+
+Bài học dùng ngay được: hàng đợi trong Redis phải có **giới hạn độ dài** và alert, và giới hạn đó phải thấp hơn `maxmemory` đủ xa để còn chỗ mà rút hàng.
+
+**Kiểm tra ngay trên hệ thống của bạn:**
+
+```bash
+redis-cli XLEN stream:lead.assigned
+redis-cli XINFO GROUPS stream:lead.assigned        # lag, pending của từng group
+redis-cli XPENDING stream:lead.assigned g1 - + 10  # số lần giao: lớn hơn 5 là message độc
+```
+
+So `XLEN` với `MAXLEN`. Nếu `lag + pending` của group chậm nhất đã gần bằng `MAXLEN` thì bạn sắp mất message mà không có lỗi nào được ghi ra.
+
+---
+
+## 7. Câu hỏi tự kiểm tra
 
 1. Vì sao Pub/Sub là at-most-once và điều gì cụ thể gây mất message?
 2. Mô tả reliable queue bằng List, chỉ ra điểm yếu còn lại so với Stream.
@@ -148,3 +183,12 @@ Nhưng lưu ý: nếu process chết **giữa** `SET NX` và `handle()`, message
 4. Bạn cần gửi SMS nhắc nợ cho 500.000 khách vào 9h sáng. Thiết kế bằng Redis, chỉ rõ cách đảm bảo không gửi trùng và không mất.
 5. Khi nào bạn từ chối dùng Redis Stream và yêu cầu Kafka? Đưa ra tiêu chí định lượng.
 6. Thiết kế delayed queue (thực thi sau X phút) bằng Redis mà không dùng keyspace notification.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Redis, lệnh [XADD](https://redis.io/docs/latest/commands/xadd/), [XTRIM](https://redis.io/docs/latest/commands/xtrim/), [XREADGROUP](https://redis.io/docs/latest/commands/xreadgroup/), [XACKDEL](https://redis.io/docs/latest/commands/xackdel/), [XNACK](https://redis.io/docs/latest/commands/xnack/)
+- Redis, [Keyspace notifications](https://redis.io/docs/latest/develop/pubsub/keyspace-notifications/): thời điểm phát sự kiện `expired`

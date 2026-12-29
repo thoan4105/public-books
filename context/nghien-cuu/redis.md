@@ -1,6 +1,10 @@
 # Redis: ghi chú nghiên cứu
 
-**Hiện trạng `docs/redis`** (18 file): 0 link nguồn. Bài 15 "12 sự cố kinh điển" không dẫn sự cố thật. Redis 8, Valkey, HEXPIRE mỗi mục 1 file. Hot key 9 file, pipeline 4, chống stampede 3.
+**Đã viết xong 2026-12-29** theo Redis 8.10.3; case nằm ở bài nào xem bảng trong `docs/redis/README.md`.
+
+**Bài học khi kiểm chứng:** mặc định hay bị chép sai từ bài cũ (listpack 512 chứ không phải 128, Jedis timeout 2 giây và Lettuce 60 giây, Lettuce 7 bật sẵn adaptive refresh). ZSet không lưu member hai lần. Cache Redis của Spring ghi bất đồng bộ khi dùng Lettuce. `XTRIM MAXLEN` xoá cả entry chưa ack.
+
+**Hiện trạng trước khi sửa** (18 file): 0 link nguồn. Bài 15 "12 sự cố kinh điển" không dẫn sự cố thật. Redis 8, Valkey, HEXPIRE mỗi mục 1 file. Hot key 9 file, pipeline 4, chống stampede 3.
 
 ## Case
 
@@ -17,7 +21,8 @@
     - So token bucket, fixed window, sliding log (sorted set lớn dần theo số request). Chọn sliding window counter lưu trong hash.
 - ✅ **Stripe, rate limiter** `[rd-stripe]` https://stripe.com/blog/rate-limiters
     - Tách rate limiter với load shedder. Dành sẵn một phần năng lực cho request quan trọng; chia 4 nhóm ưu tiên.
-- 🔎 **Facebook, Scaling Memcache (NSDI 2013)** `[rd-fbmem]` mới có trang giới thiệu, cần tải paper. https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala
+- ✅ **Facebook, Scaling Memcache (NSDI 2013)** đã đọc trọn paper: https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf
+    - Lease 64 bit, mỗi key một vé mỗi 10 giây; DB đỉnh 17K/s → 1,3K/s; Gutter ~1% server; mcsqueal đọc commit log để xoá cache.
 - Slack job queue: xem `kafka.md`.
 
 ## Tranh luận Redlock

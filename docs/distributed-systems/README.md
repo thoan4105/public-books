@@ -1,7 +1,9 @@
 # Distributed Systems cho Solution Architect — Series phân tích chuyên sâu
 
+> Rà lại lần gần nhất: 2026-12-29. Nguồn ghi ở cuối từng bài.
+>
 > Bối cảnh xuyên suốt: hệ thống cho vay / thanh toán (LOS, CRM, Credit Engine, Core Banking, Payment Gateway).
-> Stack tham chiếu: Java 17+ / Spring Boot 3.x, PostgreSQL, MariaDB, Kafka, Redis, RabbitMQ, Kubernetes.
+> Stack tham chiếu: Java 21 / Spring Boot 4, PostgreSQL, MariaDB, Kafka, Redis, RabbitMQ, Kubernetes.
 
 ---
 
@@ -17,7 +19,7 @@ Ba hệ quả gốc, sẽ lặp lại trong mọi bài:
 
 | Hệ quả | Phát biểu | Sinh ra kỹ thuật gì |
 |---|---|---|
-| **H1. Không phân biệt được "chậm" và "chết"** | Không có thuật toán nào phân biệt được node chậm với node đã chết trong mạng bất đồng bộ (FLP impossibility) | timeout, failure detector, lease, quorum, consensus |
+| **H1. Không phân biệt được "chậm" và "chết"** | Không có thuật toán nào phân biệt được node chậm với node đã chết trong mạng bất đồng bộ (gốc của định lý FLP) | timeout, failure detector, lease, quorum, consensus |
 | **H2. Timeout không phải là thất bại** | Timeout chỉ nói "tôi không biết". Trạng thái phía bên kia là **UNKNOWN**, không phải FAILED | idempotency, reconciliation, in-doubt transaction, saga |
 | **H3. Không có "cùng lúc"** | Không có đồng hồ chung. "Trước/sau" chỉ tồn tại khi có quan hệ nhân quả | Lamport clock, vector clock, HLC, causal consistency, fencing token |
 
@@ -72,20 +74,38 @@ Câu hỏi này là bài kiểm tra hội tụ của: transaction, consistency, 
 |---|---|---|
 | 12 | [`12-case-study-payment-timeout.md`](./12-case-study-payment-timeout.md) | Lời giải đầy đủ bài toán trung tâm: in-doubt transaction, query API, reversal, reconciliation, code Java |
 | 13 | [`13-architect-playbook.md`](./13-architect-playbook.md) | Checklist thiết kế, bộ câu hỏi phỏng vấn Senior→Architect kèm khung trả lời, sai lầm kinh điển |
+| 14 | [`14-lab.md`](./14-lab.md) | Ba lab chạy bằng JDK thuần: metastable failure, kiểm tra rồi mới ghi, jitter |
+
+### Case production
+
+| Case | Một câu | Bài |
+|---|---|---|
+| AWS DynamoDB, 10/2025 | Plan cũ ghi đè plan mới, rồi bị dọn mất | [03](03-failure-modes.md#7-case-production) |
+| Cloudflare, 11/2025 | File cấu hình lớn gấp đôi làm proxy panic | [03](03-failure-modes.md#7-case-production) |
+| Stripe | Một header cho mọi lệnh ghi | [04](04-idempotency.md#7-case-production) |
+| Jepsen, etcd 3.4.3 | Lock trên kho nhất quán mạnh vẫn không loại trừ được | [05](05-distributed-lock.md#7-case-production) |
+| Cloudflare, 11/2020 | Switch hỏng sáu phút, sự cố sáu tiếng rưỡi | [06](06-leader-election.md#7-case-production) |
+| Roblox, 10/2021 | Cụm Consul chậm chứ không chết, 73 giờ | [07](07-quorum-consensus.md#7-case-production) |
+| Jepsen, MariaDB Galera 12.1.2 | Lost update trên cụm khỏe mạnh | [08](08-cap-pacelc.md#7-case-production) |
+| Jepsen, RDS PostgreSQL 17.4 | Primary và replica bất đồng về thứ tự | [01](01-consistency-models.md#7-case-production) |
+| AWS Kinesis, 11/2020 | Thêm máy làm sập cả đội máy | [10](10-partitioning.md#7-case-production) |
+| Slack, 01/2021 | Autoscaler gỡ máy đúng lúc cần thêm | [11](11-backpressure.md#7-case-production) |
+| Shopify, 2022 | Thực hành của một đội thanh toán lớn | [12](12-case-study-payment-timeout.md#9-case-production) |
 
 ---
 
 ## 4. Cấu trúc mỗi bài
 
-Mỗi file theo 7 tầng cố định:
+Các bài theo cùng một khung:
 
 1. **Khái niệm** — định nghĩa chính xác, phân biệt với khái niệm dễ nhầm
 2. **Cơ chế** — chạy dưới nắp capo thế nào
 3. **Ví dụ** — tình huống fintech thật
 4. **Trade-off** — bảng so sánh, không có "best practice" phi ngữ cảnh
 5. **Best practices** — có điều kiện áp dụng
-6. **Lỗi production** — các sự cố thật và nguyên nhân gốc
-7. **Câu hỏi Senior/Architect** — kèm gợi ý khung trả lời
+6. **Lỗi production** — các dạng lỗi hay gặp, viết dưới dạng tình huống khái quát
+7. **Case production** — sự cố thật có tên và có nguồn, kèm cách áp vào hệ thống của bạn
+8. **Câu hỏi Senior/Architect** — kèm gợi ý khung trả lời
 
 ---
 
