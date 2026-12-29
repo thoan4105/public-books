@@ -10,9 +10,9 @@
 **Mọi con số bạn thấy ở tầng ứng dụng đều là hệ quả của tầng dưới, không phải nguyên nhân gốc.**
 
 - Pause 20ms là hệ quả của việc copy 160MB qua memory bus.
-- TTSP 300ms là hệ quả của CFS quota.
+- Request đứng 95ms rồi chạy tiếp có thể là hệ quả của CPU quota.
 - "PostgreSQL COMMIT chậm" là hệ quả của `fsync` latency — không có câu trả lời ở tầng PostgreSQL.
-- "Client timeout mà server không có log" là hệ quả của accept queue tràn — không có câu trả lời trong application code.
+- "Client timeout mà server không có log" có thể là hệ quả của accept queue tràn; application code không cho thấy điều đó.
 
 Nếu chỉ học ở tầng ứng dụng, bạn sẽ nhớ được hiện tượng nhưng không suy luận được sang tình huống mới. Đó chính là ranh giới giữa "biết công cụ" với "chẩn đoán được".
 
@@ -20,15 +20,16 @@ Nếu chỉ học ở tầng ứng dụng, bạn sẽ nhớ được hiện tư�
 
 ## Cấu trúc tài liệu
 
-| Phần | Nội dung | Dòng | Vì sao cần |
-|---|---|---|---|
-| **[1 — Thuật ngữ](01-thuat-ngu.md)** | ~180 khái niệm, 9 nhóm | 773 | Tra cứu. Phần 2-7 dùng các thuật ngữ này mà không giải thích lại |
-| **[2 — Phần cứng](02-phan-cung.md)** | Cache, coherence, store buffer, memory ordering | 409 | Giải thích `volatile`, false sharing, chi phí thật của cấu trúc dữ liệu |
-| **[3 — Hệ điều hành](03-he-dieu-hanh.md)** | Virtual memory, stack/heap, mmap, COW, huge page, NUMA, process/thread/core, cgroup, futex | 550 | Giải thích TTSP, pause vô hình, OOMKilled |
-| **[4 — I/O và storage](04-io.md)** | `write()` → NAND, page cache, `fsync`, block layer, SSD, filesystem, ca PostgreSQL | 385 | Giải thích COMMIT chậm, WAL, durability |
-| **[5 — Networking](05-networking.md)** | `send()` → NIC, TCP, socket buffer, HTTP/1-2-3, TLS, connection pool, ma trận timeout | 478 | Giải thích timeout, cascading failure, pool giới hạn cái gì |
-| **[6 — Phương pháp đo](06-phuong-phap-do.md)** | Coordinated omission, thống kê latency, JMH, công cụ | 218 | Quyết định bạn có đang nhìn số liệu thật hay không |
-| **[7 — Lab & ôn tập](07-lab-va-on-tap.md)** | 38 lab, 14 lỗi production, 48 câu hỏi, lộ trình | 230 | Biến kiến thức thành phản xạ |
+| Phần | Nội dung | Vì sao cần |
+|---|---|---|
+| **[1 — Thuật ngữ](01-thuat-ngu.md)** | ~180 khái niệm, 9 nhóm | Tra cứu. Phần 2-7 dùng các thuật ngữ này mà không giải thích lại |
+| **[2 — Phần cứng](02-phan-cung.md)** | Cache, coherence, store buffer, memory ordering | Giải thích `volatile`, false sharing, chi phí thật của cấu trúc dữ liệu |
+| **[3 — Hệ điều hành](03-he-dieu-hanh.md)** | Virtual memory, stack/heap, mmap, COW, huge page, NUMA, process/thread/core, cgroup, futex | Giải thích TTSP, pause vô hình, OOMKilled |
+| **[4 — I/O và storage](04-io.md)** | `write()` → NAND, page cache, `fsync`, block layer, SSD, filesystem, ca PostgreSQL | Giải thích COMMIT chậm, WAL, durability |
+| **[5 — Networking](05-networking.md)** | `send()` → NIC, TCP, socket buffer, HTTP/1-2-3, TLS, connection pool, ma trận timeout | Giải thích timeout, cascading failure, pool giới hạn cái gì |
+| **[6 — Phương pháp đo](06-phuong-phap-do.md)** | Coordinated omission, thống kê latency, JMH, công cụ | Quyết định bạn có đang nhìn số liệu thật hay không |
+| **[7 — Lab & ôn tập](07-lab-va-on-tap.md)** | 38 lab, 14 lỗi production, 48 câu hỏi, lộ trình | Biến kiến thức thành phản xạ |
+| **[8 — Lab chạy được](08-lab-chay-duoc.md)** | 6 chương trình Java, chỉ cần JDK 21, kèm số đo thật | Tự nhìn thấy cơ chế trong vài phút |
 
 ---
 
@@ -43,6 +44,18 @@ Nếu chỉ học ở tầng ứng dụng, bạn sẽ nhớ được hiện tư�
 **Quan tâm microservice/timeout trước:** Phần 1 mục 0.5 + 0.9 → [Phần 5](05-networking.md) → quay lại 3.
 
 **Đừng để Phần 7 tới cuối.** Lab phải làm song song với đọc.
+
+---
+
+## Case production trong bộ này
+
+| Case | Chuyện gì xảy ra | Ở đâu |
+|---|---|---|
+| Indeed, 2019 | Bị throttle nặng dù CPU chưa hết quota, do một lỗi kernel | [Phần 3](03-he-dieu-hanh.md#indeed-bị-throttle-nặng-dù-cpu-chưa-dùng-hết) |
+| Twitter, 2019 | Dùng 40% quota đã vi phạm SLO vì quá nhiều thread | [Phần 3](03-he-dieu-hanh.md#twitter-mới-dùng-40-quota-đã-vi-phạm-slo) |
+| GitHub | Gói tin trễ 100 ms vì agent giám sát đọc `memory.stat` | [Phần 5](05-networking.md#github-gói-tin-trễ-100-ms-vì-một-lệnh-đọc-file-thống-kê) |
+| Cloudflare | `tcp_rmem` 32 MiB làm kernel đứng 21 ms | [Phần 5](05-networking.md#cloudflare-buffer-nhận-quá-lớn-làm-kernel-đứng-hình) |
+| PostgreSQL, 2018 | `fsync` báo thành công mà dữ liệu đã mất | [Phần 4](04-io.md#postgresql-và-fsync-2018) |
 
 ---
 

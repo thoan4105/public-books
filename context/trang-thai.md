@@ -31,7 +31,9 @@ Tài liệu phải vừa cung cấp kiến thức, vừa có ví dụ và đối
 - Redis, hai đoạn lệnh trong bài lấy từ tài liệu, chưa chạy thử vì Docker đã tắt: script Lua treo (12, mục 6) và `HOTKEYS` (14).
 - Loại C (skipped) và share group: chưa tìm được postmortem công khai, đã ghi rõ trong bài.
 - Tiered storage (KIP-405) mới nhắc ở `13`, chưa có bài. Nguồn đã đọc: bài Honeycomb về metadata của Confluent Tiered Storage (bản thương mại).
-- Ngoài Kafka, chưa sửa: mô tả SYN queue ở `base-os/01` và `base-os/05` cần đối chiếu lại.
+- Base OS: SYN queue đã sửa theo mã nguồn kernel. Chưa có case production cho false sharing/cache (02) và coordinated omission (06), đã ghi rõ trong bài.
+- Base OS: bài gốc của Netflix (virtual thread) và Uber (cpuset) không mở được, chỉ nhắc tên, không trích số. `Pinning.java` chưa chạy trên JDK 24+.
+- Base OS: lab chỉ dùng JDK trên Windows vì Docker tắt. Chưa có lab cgroup thật, accept queue, THP trên Linux; bảng 38 đề ở `07` vẫn là đề bài.
 
 ## Tiến độ theo đợt
 
@@ -41,4 +43,5 @@ Tài liệu phải vừa cung cấp kiến thức, vừa có ví dụ và đối
 | 1 | Toàn bộ Kafka: sửa lỗi, cập nhật 4.4, case, bài 14 (share group), bài 15 và `labs/kafka` | Đã push và deploy 2026-12-28 (`eb9ae7d`) |
 | 2 | Database: sửa 11 bài tầng 0–1 theo PG 19, viết 11 bài tầng 2–6, `07-lab.md`, `labs/database` | Đã push 2026-12-29 |
 | 3 | Distributed Systems (13 bài + `14-lab.md`, `labs/distributed`) và Redis theo 8.10.3 (17 bài + `18-lab.md`, `labs/redis`); viết lại `redis/15` | Đã viết xong 2026-12-29, đã push 2026-12-29 |
-| 4–6 | Xem mục 4 của kế hoạch | Chưa bắt đầu; tiếp theo là Base OS |
+| 4 | Base OS: sửa 7 bài, thêm case (Indeed, Twitter, GitHub, Cloudflare), pinning/JEP 491, `08-lab-chay-duoc.md`, `labs/base-os` (6 lab) | Đã push 2026-12-29 |
+| 5–6 | Xem mục 4 của kế hoạch | Chưa bắt đầu; tiếp theo là RabbitMQ |

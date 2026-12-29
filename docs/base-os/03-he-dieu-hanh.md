@@ -1,4 +1,4 @@
-> **Tầng 0 — Nền tảng trước JVM** · Phần 3/7
+> **Tầng 0 — Nền tảng trước JVM** · Phần 3/8
 > [⌂ Mục lục](README.md) · [← Phần 2 — Phần cứng](02-phan-cung.md) · [Phần 4 — I/O và storage →](04-io.md)
 
 ---
@@ -11,6 +11,10 @@ Virtual memory, stack/heap, mmap, copy-on-write, huge page, NUMA, process/thread
 |---|---|
 | **Cần nắm trước** | Mục 0.4, 0.5 của Phần 1. Phần 2 giúp hiểu sâu hơn nhưng không bắt buộc. |
 | **Thời lượng gợi ý** | ~1 tuần kèm lab 9-18. |
+
+!!! info "Phiên bản"
+    Đối chiếu với JDK 21, tài liệu kernel Linux nhánh chính (cgroup v2) và Kubernetes, tháng 12/2026.
+    Các con số ns, µs, ms không kèm nguồn trong bài là bậc độ lớn để ước lượng, không phải cam kết. Số đo thật ở [Phần 8](08-lab-chay-duoc.md).
 
 ---
 
@@ -25,6 +29,7 @@ Virtual memory, stack/heap, mmap, copy-on-write, huge page, NUMA, process/thread
 - [B7. Swap](#b7-swap)
 - *(Page cache và writeback đã chuyển sang [Phần 4 — I/O](04-io.md#d2-buffered-io-page-cache-readahead-writeback))*
 - [B8. Clocksource: thứ có thể làm hỏng mọi phép đo](#b8-clocksource-thứ-có-thể-làm-hỏng-mọi-phép-đo)
+- [Case production](#case-production)
 
 ---
 
@@ -76,7 +81,7 @@ JVM khởi động: `mmap` toàn bộ `Xmx` dưới dạng reserved. `VmSize` c�
 
 > **Cột VIRT của `top` gần như vô dụng để phán đoán bộ nhớ của JVM.** Nếu ai đó báo cáo "JVM ăn 12GB" mà dựa vào VIRT, hãy hỏi lại.
 
-Con số kernel quan tâm khi quyết định OOMKill là **RSS** — chính xác hơn: `memory.current` của cgroup, gồm RSS + page cache thuộc cgroup + kernel memory.
+Trong container, con số quyết định là **`memory.current` của cgroup**: RSS, page cache thuộc cgroup và kernel memory. Khi chạm `memory.max`, kernel thu hồi trước (page cache sạch bỏ được ngay); chỉ khi **không giảm được nữa** mới gọi OOM killer. Vì heap Java không thu hồi được kiểu đó, RSS vẫn là phần đáng lo nhất.
 
 ### Bản đồ không gian địa chỉ của một tiến trình JVM
 
@@ -139,7 +144,7 @@ Hai vùng này khác nhau nhiều hơn "cái tự động, cái thủ công":
 
 | | **Anonymous** (không gắn file) | **File-backed** (gắn file) |
 |---|---|---|
-| **MAP_PRIVATE** | Java heap, metaspace, thread stack, DirectByteBuffer | Thư viện `.so`, **CDS archive** — chia sẻ vật lý, ghi thì COW |
+| **MAP_PRIVATE** | Java heap, metaspace, thread stack; cả vùng lớn do `malloc` xin (nơi `DirectByteBuffer` nằm) | Thư viện `.so`, **CDS archive** — chia sẻ vật lý, ghi thì COW |
 | **MAP_SHARED** | Chia sẻ giữa tiến trình cha-con sau `fork` | `MappedByteBuffer` với `FileChannel.MapMode.READ_WRITE` |
 
 Bốn tính chất cần nhớ:
@@ -148,8 +153,8 @@ Bốn tính chất cần nhớ:
 
 **File-backed mapping dùng chung page cache.** 50 JVM trên cùng một máy load cùng `libjvm.so` chỉ tốn **một** bản trong RAM. Đây cũng là cơ chế của **CDS (Class Data Sharing)**: archive được map `MAP_PRIVATE` file-backed, nhiều JVM chia sẻ cùng page vật lý cho metadata class, chỉ khi JVM nào ghi vào mới tách bản riêng.
 
-**`MappedByteBuffer` là file-backed mapping.** Đọc file qua `read()` phải copy từ page cache sang buffer của bạn; qua `mmap` thì không copy lần nào. Đây là gốc của "zero-copy" mà Kafka hay được nhắc tới.
-*Hai cái bẫy:* (1) truy cập vào page chưa nạp gây **major page fault** — nếu xảy ra trong lúc GC đang STW thì pause nổ; (2) không có cách unmap tất định trước Java 21 (`FileChannel.map` cũ chỉ giải phóng khi `Cleaner` chạy), nên file bị giữ và địa chỉ ảo bị chiếm lâu hơn dự kiến. Từ Java 21 dùng `Arena` của FFM API để kiểm soát vòng đời.
+**`MappedByteBuffer` là file-backed mapping.** Đọc file qua `read()` phải copy từ page cache sang buffer của bạn; qua `mmap` thì không copy lần nào. Đây là một dạng "zero-copy". Thứ Kafka dùng để gửi log cho consumer là dạng khác, `sendfile`; xem [Phần 4](04-io.md#d7-phía-java).
+*Hai cái bẫy:* (1) truy cập vào page chưa nạp gây **major page fault** — nếu xảy ra trong lúc GC đang STW thì pause nổ; (2) `FileChannel.map` kiểu cũ chỉ giải phóng khi `Cleaner` chạy, nên file bị giữ và địa chỉ ảo bị chiếm lâu hơn dự kiến. Muốn unmap đúng lúc thì dùng `Arena` của FFM API, chính thức từ **JDK 22** (JEP 454); ở JDK 21 nó còn là preview.
 
 **Overcommit.** Linux mặc định (`vm.overcommit_memory=0`) cho phép hứa nhiều RAM hơn thực có, vì phần lớn chương trình không chạm hết chỗ đã xin. JVM khai thác điều này để reserve `Xmx`. Nhưng trong container có `memory.max`, lời hứa đó không cứu bạn: chạm tới đâu tính tới đó, vượt là OOMKilled.
 
@@ -171,13 +176,13 @@ Chỉ page bị ghi mới tốn RAM thật
 
 Ba chỗ COW ảnh hưởng trực tiếp tới JVM:
 
-**1. `Runtime.exec()` / `ProcessBuilder` trên JVM heap lớn** — ca production đáng nhớ nhất.
-Cách cũ (`fork()` + `exec()`): kernel phải **sao chép toàn bộ page table** của JVM. Với heap 30GB, page table có thể tới hàng chục MB, và việc copy nó tốn hàng trăm ms — trong lúc đó JVM đứng im. Tệ hơn: với `vm.overcommit_memory=2`, kernel có thể **từ chối** `fork()` vì trên lý thuyết cần gấp đôi bộ nhớ, dù thực tế COW sẽ không dùng tới.
-JDK 13+ đổi mặc định `jdk.lang.Process.launchMechanism` sang **`POSIX_SPAWN`**, dùng `posix_spawn()` — tránh sao chép page table hoàn toàn. Nếu bạn còn chạy JDK cũ và thấy pause lạ mỗi khi app gọi lệnh ngoài, đây là chỗ cần nhìn.
+**1. `Runtime.exec()` / `ProcessBuilder` trên JVM heap lớn.**
+`fork()` thuần phải sao chép page table của JVM; heap càng lớn thì bảng càng lớn. Với `vm.overcommit_memory=2`, kernel còn có thể từ chối `fork()` vì trên lý thuyết cần gấp đôi bộ nhớ.
+Nhưng JDK trên Linux **không** dùng cách này theo mặc định. JDK 11 mặc định là `VFORK`, dùng chung không gian địa chỉ với cha nên không chép page table. Từ JDK 13 mặc định là `POSIX_SPAWN`, và `VFORK` đã bị bỏ khỏi nhánh chính của OpenJDK. Bạn chỉ gặp chi phí chép page table nếu ai đó đặt `-Djdk.lang.Process.launchMechanism=FORK`. Hãy tìm cờ này trước khi đổ lỗi cho `exec`.
 
 **2. CDS (Class Data Sharing)** — COW dùng đúng chỗ. Archive metadata class được map `MAP_PRIVATE` file-backed; nhiều JVM trên cùng máy chia sẻ page vật lý, chỉ tách bản khi ghi. Giảm cả startup time lẫn RSS tổng.
 
-**3. `AlwaysPreTouch` và COW triệt tiêu nhau.** Pretouch chạm mọi page → mọi page đều thành riêng, RSS đầy ngay. Đó là chủ ý (đổi lấy latency ổn định), nhưng nghĩa là bạn từ bỏ mọi lợi ích chia sẻ trang. Trong K8s với `requests == limits` thì bạn vốn đã từ bỏ rồi, nên không mất gì thêm.
+**3. `AlwaysPreTouch` không làm mất phần chia sẻ này.** Nó chạm các page của **Java heap**, vốn là vùng anonymous riêng của từng JVM và không chia sẻ với ai. Phần chia sẻ được (`libjvm.so`, CDS archive) nằm ngoài heap. Cái bạn mất khi bật pretouch là khả năng overcommit phần heap chưa dùng.
 
 > **Hệ quả chẩn đoán:** vì COW và page cache dùng chung, **tổng RSS của mọi tiến trình có thể lớn hơn RAM vật lý** mà máy vẫn bình thường. Cộng cột RES của `top` lại để tính "máy đang dùng bao nhiêu RAM" là sai. Dùng `free -h`, hoặc `PSS` (Proportional Set Size) trong `/proc/<pid>/smaps_rollup` — PSS chia đều page dùng chung cho các tiến trình đang dùng nó.
 
@@ -192,10 +197,10 @@ Page được cấp phát vật lý ở lần **chạm đầu tiên** (minor pag
 | Latency lúc warmup | Ổn định từ request đầu | Spike rải rác vài phút đầu |
 | Startup time | Chậm hơn (giây tới phút với heap lớn) | Nhanh |
 | RSS | Đầy `Xmx` ngay từ t=0 | Tăng dần |
-| Overcommit / density / COW | Mất khả năng | Tận dụng được |
+| Overcommit / density | Mất khả năng | Tận dụng được |
 | Tương tác NUMA | Cần pretouch song song, nếu không cả heap dồn về một node | - |
 
-> **Chính kiến:** trong K8s với `requests.memory == limits.memory` (mà bạn nên làm với JVM), khả năng overcommit vốn đã bị bỏ đi rồi. Lúc đó `AlwaysPreTouch` gần như miễn phí và rõ ràng đúng. Chỉ startup time là cái giá, và HotSpot đã pretouch song song từ khoảng JDK 14 (`-XX:PreTouchParallelChunkSize`) nên chi phí này giảm nhiều. Tôi bật mặc định cho service latency-sensitive.
+> **Chính kiến:** trong K8s với `requests.memory == limits.memory` (mà bạn nên làm với JVM), khả năng overcommit vốn đã bị bỏ đi rồi. Lúc đó `AlwaysPreTouch` gần như miễn phí và rõ ràng đúng. Chỉ startup time là cái giá, và HotSpot chia việc pretouch cho nhiều GC thread (`-XX:PreTouchParallelChunkSize`, có trong JDK 21). Tôi bật mặc định cho service latency-sensitive.
 
 ---
 
@@ -210,9 +215,9 @@ cat /sys/kernel/mm/transparent_hugepage/defrag    # always | defer | madvise | d
 
 | `enabled` | `defrag` | Hành vi | Đánh giá |
 |---|---|---|---|
-| always | always | Mọi allocation lớn cố lấy huge page, **compaction đồng bộ trong page fault handler** | **Nguy hiểm nhất.** Stall 100ms-vài giây, hoàn toàn vô hình với JVM |
+| always | always | Mọi allocation lớn cố lấy huge page, **thu hồi và compaction đồng bộ ngay trong page fault** | **Nguy hiểm nhất.** Thread đứng chờ, vô hình với log của JVM |
 | always | defer | Lấy được thì lấy, không thì đánh thức kswapd/kcompactd rồi dùng page thường | Chấp nhận được |
-| madvise | defer+madvise | Chỉ vùng được `madvise(MADV_HUGEPAGE)` mới lấy huge page và mới compact đồng bộ | **Mặc định tốt** |
+| madvise | madvise | Chỉ vùng được `madvise(MADV_HUGEPAGE)` mới lấy huge page và mới thu hồi đồng bộ. `defrag=madvise` là mặc định của kernel | **Lựa chọn tốt** |
 | never | - | Không huge page | An toàn, mất lợi ích TLB |
 
 **Cơ chế của thảm hoạ `always/always`:** một Java thread bình thường gọi `new byte[...]`, chạm page mới, rơi vào page fault handler. Kernel thấy `defrag=always`, cố tìm 2MB liên tục. Không có → chạy **compaction đồng bộ**, di chuyển page khắp hệ thống để gom vùng liên tục. Thread đứng im trong syscall. GC log không biết gì. Safepoint log chỉ thấy TTSP tăng nếu vô tình có safepoint lúc đó.
@@ -254,7 +259,7 @@ Hai socket, mỗi socket có memory controller riêng. Truy cập memory của s
 
 **First-touch policy:** page vật lý được cấp trên node của thread **chạm đầu tiên**, không phải node của thread `malloc`.
 
-Bẫy trực tiếp: `AlwaysPreTouch` bằng một thread duy nhất sẽ đặt **toàn bộ heap lên một node**. Sau đó mọi thread trên node kia trả remote latency cho mọi truy cập. HotSpot pretouch song song từ JDK 14 giải quyết phần lớn chuyện này, nhưng đáng kiểm tra.
+Bẫy trực tiếp: `AlwaysPreTouch` bằng một thread duy nhất sẽ đặt **toàn bộ heap lên một node**. Sau đó mọi thread trên node kia trả remote latency cho mọi truy cập. Pretouch song song giảm bớt chuyện này, nhưng nên kiểm tra bằng `numastat -p`.
 
 ### Trong Java
 
@@ -266,7 +271,7 @@ Bẫy trực tiếp: `AlwaysPreTouch` bằng một thread duy nhất sẽ đặt
 | Ngữ cảnh | NUMA quan trọng? |
 |---|---|
 | Microservice trong container, `limits.cpu` ≤ số core một socket, heap < 8GB | Thứ yếu. Thường container bị pin trong một node sẵn |
-| JVM heap lớn (Kafka, Cassandra, ES, Solr) trên máy 2-4 socket | **Rất quan trọng.** Có thể 20-40% throughput |
+| JVM heap lớn (Kafka, Cassandra, ES, Solr) trên máy 2-4 socket | **Quan trọng.** Đo trên chính workload của bạn trước khi chỉnh |
 | Batch/analytics chiếm cả máy | Quan trọng |
 
 ```bash
@@ -309,9 +314,40 @@ Vài điểm cần nắm chắc về chuỗi này:
 
 **Java `Thread` (platform thread) ánh xạ 1:1 với OS thread.** Từ Java 1.3 trở đi HotSpot bỏ mô hình green thread. `new Thread().start()` gọi `pthread_create` → syscall `clone()` → kernel tạo một task thật. Tốn ~50-100µs và ~1MB địa chỉ ảo. Đây là lý do người ta phải dùng thread pool: tạo thread không hề rẻ.
 
-**Virtual thread (Loom, JDK 21+) phá vỡ mắt xích thứ nhất**, chuyển sang M:N — nhiều virtual thread ánh xạ lên ít carrier thread. Ba tầng dưới **không đổi**. Đây chính là lý do Loom bỏ được giới hạn *số thread* nhưng không bỏ được giới hạn *số core*. (Chi tiết ở tầng 1.)
+**Virtual thread (JDK 21+) phá vỡ mắt xích thứ nhất**, chuyển sang M:N: nhiều virtual thread chạy trên ít carrier thread. Ba tầng dưới **không đổi**. Vì vậy nó bỏ được giới hạn *số thread* nhưng không bỏ được giới hạn *số core*. Khi nào carrier bị giữ lại thì xem [mục bên dưới](#virtual-thread-bị-ghim-vào-carrier).
 
 **Scheduler chỉ xếp lịch cho thread ở trạng thái runnable.** Thread đang chờ I/O hay chờ lock nằm ngoài runqueue, không tốn gì của scheduler ngoài bộ nhớ. Đây là lý do 1000 thread chờ I/O ít hại hơn 100 thread cùng tính toán.
+
+### Virtual thread bị ghim vào carrier
+
+Khi một virtual thread chờ, JDK gỡ nó khỏi carrier để carrier chạy việc khác. Gỡ không được thì gọi là **bị ghim** (pinned): carrier đứng chờ cùng.
+
+| JDK | Chờ bên trong `synchronized` | Chờ khi có native frame trên stack |
+|---|---|---|
+| 21–23 | **Ghim** | Ghim |
+| 24 trở lên ([JEP 491](https://openjdk.org/jeps/491)) | Không ghim | Vẫn ghim |
+
+Số carrier mặc định bằng số CPU JVM nhìn thấy. Trong container `limits.cpu: 2`, chỉ cần hai virtual thread bị ghim là toàn bộ virtual thread khác đứng yên.
+
+Đo trên JDK 21, 200 task, mỗi task chờ 50 ms, 4 carrier ([Lab 2](08-lab-chay-duoc.md#lab-2-virtual-thread-bị-ghim)):
+
+| Chờ trong | Tổng thời gian |
+|---|---|
+| `ReentrantLock` | 83 ms |
+| `synchronized` | **2.555 ms**, tức là 200/4 × 50 ms |
+
+Tệ hơn chậm là **kẹt hẳn**. Mọi carrier bị ghim để chờ một lock, còn virtual thread đang giữ lock cần một carrier để chạy tiếp và nhả lock. Lab 2 tái hiện được chuyện này. Dấu hiệu: CPU gần 0, request treo, thread dump kiểu cũ (`jstack`) không cho thấy virtual thread nào.
+
+**Kiểm tra trên hệ thống của bạn (JDK 21–23):**
+
+```bash
+java -Djdk.tracePinnedThreads=short -jar app.jar          # in stack mỗi lần ghim; từ JDK 24 cờ này không còn tác dụng
+jcmd <pid> JFR.start duration=60s filename=pin.jfr
+jfr print --events jdk.VirtualThreadPinned pin.jfr
+jcmd <pid> Thread.dump_to_file -format=json threads.json  # dump có cả virtual thread
+```
+
+Netflix có viết về một sự cố thuộc loại này trên Java 21, nhưng tôi không mở được bài gốc nên không kể lại ở đây.
 
 ### Vì sao `newFixedThreadPool(1000)` không chạy 1000 task đồng thời trên CPU
 
@@ -345,7 +381,7 @@ Bảy khoản chi phí phải trả cho 1000 thread:
 
 Ba khoản in đậm là chỗ số thread biến thành **latency**, không chỉ thành bộ nhớ. Đây là lý do "thread nhiều thì cùng lắm tốn RAM" là nhận định sai.
 
-### Chọn kích thước pool: Little's Law lần thứ hai
+### Chọn kích thước pool bằng Little's Law
 
 Little's Law ở [mục A1](02-phan-cung.md#a1-memory-wall-và-littles-law-cho-bộ-nhớ) dùng cho truy cập bộ nhớ. Nó áp dụng y hệt cho thread pool:
 
@@ -360,7 +396,7 @@ Hoặc theo công thức của Brian Goetz, tương đương:
 ```
 N = N_core × U × (1 + W/C)
 
-N_core : số core KHẢ DỤNG (theo cgroup quota, không phải theo /proc/cpuinfo)
+N_core : số core KHẢ DỤNG (theo cgroup quota, không phải số core của node)
 U      : mức sử dụng CPU mong muốn (0.7-0.8)
 W/C    : tỉ lệ thời gian chờ / thời gian tính
 ```
@@ -373,7 +409,7 @@ W/C    : tỉ lệ thời gian chờ / thời gian tính
 Ba lỗi liên quan hay gặp:
 
 1. **`newFixedThreadPool(N)` dùng `LinkedBlockingQueue` không giới hạn.** Task dồn vô hạn trong bộ nhớ, không bao giờ bị từ chối. Nên dùng `ThreadPoolExecutor` với `ArrayBlockingQueue` và `RejectedExecutionHandler` rõ ràng.
-2. **Tính `N_core` từ `Runtime.availableProcessors()` mà không kiểm tra cgroup.** Xem tiếp mục B5.
+2. **Nhiều pool, mỗi pool đều lấy cỡ "2 × số core".** Từng pool nhìn hợp lý, cộng lại vượt xa quota. Đây đúng là tình huống của Twitter ở [phần Case](#twitter-mới-dùng-40-quota-đã-vi-phạm-slo).
 3. **Submit task vào chính pool đang chạy rồi chờ kết quả.** Nếu pool cạn thread, deadlock — mọi thread đều đang chờ task mà không còn ai chạy được task đó.
 
 ---
@@ -382,29 +418,40 @@ Ba lỗi liên quan hay gặp:
 
 ### CFS/EEVDF và bandwidth control
 
-Linux < 6.6 dùng CFS, từ 6.6 dùng EEVDF. Cả hai thực thi bandwidth control giống nhau qua cgroup:
+Linux bắt đầu chuyển từ CFS sang EEVDF ở bản 6.6. Cách đặt quota qua cgroup không đổi:
 
 ```
 cgroup v2: cpu.max = "<quota> <period>"    # ví dụ "200000 100000"
 cgroup v1: cpu.cfs_quota_us / cpu.cfs_period_us
 ```
 
-Period mặc định **100ms**. `limits.cpu: 2` nghĩa là: mỗi 100ms, tất cả thread trong cgroup được dùng tổng cộng 200ms CPU-time. Hết quota → **toàn bộ cgroup bị đóng băng cho tới đầu period sau.**
+Period mặc định **100ms**. `limits.cpu: 2` nghĩa là: mỗi 100ms, tất cả thread trong cgroup được dùng tổng cộng 200ms CPU-time. Hết quota → **mọi thread trong cgroup đứng yên cho tới đầu period sau.** Quota được chia xuống từng CPU theo lát (mặc định 5 ms), nên thread nào hết lát trước thì dừng trước.
 
-### Số học của thảm hoạ
+### Số học: càng nhiều thread, càng đứng yên lâu
 
-Node 64 core. Pod đặt `limits.cpu: 2`. JVM không được cấu hình `ActiveProcessorCount`:
+Lấy một đợt việc cần 430 ms CPU, `limits.cpu: 2`, tức là 200 ms CPU mỗi period 100 ms. Đổi số thread cùng làm ([Lab 1](08-lab-chay-duoc.md#lab-1-thread-nhiều-hơn-quota)):
 
-```
-JVM thấy 64 core
-→ ParallelGCThreads ≈ 5 + (64-8)*5/8 ≈ 43
-→ ForkJoinPool.commonPool ≈ 63 thread
-→ Netty EventLoop ≈ 128
-```
+| Số thread | Xong sau | Lần đứng yên dài nhất |
+|---|---|---|
+| 1 | 430 ms | 0 |
+| **2** | 215 ms | **0** |
+| 8 | 204 ms | 75 ms |
+| 43 | 201 ms | **95 ms** |
 
-Một young GC với 43 worker chạy 10ms wall-clock đốt **430ms CPU-time**. Quota chỉ có 200ms/period.
+Từ 2 lên 43 thread chỉ nhanh hơn 14 ms, đổi lại **mọi** request khác trong JVM bị đứng tới 95 ms mỗi period. 10 ms đầu trông rất nhanh, sau đó là im lặng.
 
-Hệ quả: GC chưa xong đã hết quota, cgroup bị freeze, GC tiếp tục ở period sau. Một GC "10ms" trở thành **200ms+ wall clock**, và trong suốt thời gian đó mọi thread khác cũng đóng băng.
+**Ai tạo ra 43 thread đó?** Trên máy 64 core, HotSpot chọn `ParallelGCThreads = 8 + (64 − 8) × 5/8 = 43`. Nhưng JVM hiện nay đọc được quota, nên phải phân biệt:
+
+| Cấu hình pod trên node 64 core | JDK 21 nhìn thấy | Hệ quả |
+|---|---|---|
+| `limits.cpu: 2` | 2 CPU (quota / period, làm tròn lên) | GC và `ForkJoinPool` có cỡ đúng |
+| `limits.cpu: 500m` | 1 CPU | Mặc định chuyển sang **Serial GC** |
+| Chỉ có `requests.cpu: 2` | **64 CPU** | Không bị throttle, nhưng mở 43 GC thread; node bận là tranh nhau |
+| `-XX:ActiveProcessorCount=64` hoặc JVM đời cũ, có limit 2 | 64 CPU | Đúng kịch bản 43 thread ở bảng trên |
+
+> Các bản trước 11.0.17 và 17.0.5 còn suy ra số CPU từ `cpu.shares`, nên cùng một manifest có thể cho kết quả khác sau khi nâng bản vá ([JDK-8281181](https://bugs.openjdk.org/browse/JDK-8281181)).
+
+GC đã có cỡ đúng thì thủ phạm thường gặp còn lại là **pool của ứng dụng và thư viện**: pool đặt cứng 200 thread, mỗi thư viện tự mở một pool.
 
 ### Chẩn đoán
 
@@ -418,7 +465,7 @@ awk '/nr_periods/{p=$2} /nr_throttled/{t=$2} END{print t/p*100 "%"}' \
     /sys/fs/cgroup/cpu.stat
 ```
 
-Bất kỳ giá trị nào **trên 1%** đã đáng điều tra với service latency-sensitive. Trên 5% là bệnh.
+Không có ngưỡng chuẩn. Tôi bắt đầu xem khi tỉ lệ này vượt 1% ở service cần độ trễ thấp, rồi so với đồ thị p99 để biết nó có gây hại không. Tính bằng **mức tăng** giữa hai lần đọc; hai số này cộng dồn từ lúc container khởi động.
 
 ### JVM thấy gì
 
@@ -428,17 +475,18 @@ java -Xlog:os+container=trace -version
 
 Lệnh này in ra chính xác JVM đọc được gì từ cgroup. Chạy nó **trong container thật**, không phải trên laptop. Đây là bước đầu tiên khi debug bất kỳ vấn đề CPU/memory nào trong container.
 
-> Cách JVM suy ra số CPU từ `cpu.shares`/`cpu.weight` (khi chỉ có requests mà không có limits) đã thay đổi qua các bản JDK, và có `-XX:+PreferContainerQuotaForCPUCount`. Đừng suy đoán: chạy lệnh trên và đọc kết quả.
-
-### Ba hướng xử lý, kèm trade-off
+### Các hướng xử lý, kèm trade-off
 
 | Hướng | Cơ chế | Trade-off |
 |---|---|---|
-| Đặt `-XX:ActiveProcessorCount=N` khớp quota | JVM sizing đúng mọi thread pool nội bộ | Phải giữ đồng bộ với manifest. Nên sinh từ downward API |
-| Giảm period xuống 10-20ms | Stall tối đa ngắn hơn 5-10× | Overhead scheduler cao hơn; cần quyền sửa kubelet |
+| **Giảm tổng số thread chạy cùng lúc** | Không vượt quota ngay từ đầu | Phải rà từng pool, kể cả pool của thư viện. Hiệu quả nhất trong case Twitter |
+| Đặt `-XX:ActiveProcessorCount=N` | JVM chọn cỡ pool nội bộ theo N. Cần nhất khi pod **không** có limit | Phải giữ đồng bộ với manifest |
+| Giảm period | Mỗi lần đứng yên ngắn hơn | Tổng throttle có thể tăng. Trên Kubernetes cần bật feature gate `CustomCPUCFSQuotaPeriod`, vẫn là alpha và tắt mặc định |
+| `cpu.max.burst` | Để dành quota chưa dùng cho đợt sau | Mặc định 0, tức là tắt. Tài liệu kernel nêu rõ cái giá là gây nhiễu cho nhóm khác. Đừng cho rằng nền tảng của bạn có mở nút này |
+| **cpuset** (ghim CPU) | Cấp hẳn vài CPU riêng, không cần quota để giữ giới hạn | Phải là số nguyên CPU, không mượn được core rảnh. Trên Kubernetes: `cpuManagerPolicy: static`, pod phải thuộc lớp Guaranteed và xin số CPU nguyên |
 | **Bỏ `limits.cpu`, chỉ giữ `requests`** | Không bao giờ throttle, dùng CPU nhàn rỗi | Noisy neighbor; mất tính tất định về capacity |
 
-> **Chính kiến (điểm còn tranh cãi trong ngành):** với service latency-sensitive, tôi nghiêng về **bỏ CPU limit, giữ CPU request đủ lớn**. Lập luận: CFS shares đã đảm bảo công bằng khi máy bận; limit chỉ thêm một cơ chế phạt phi tuyến khi máy đang rảnh. Phía phản đối lập luận rằng không có limit thì không tái lập được hành vi giữa các môi trường và một pod xấu có thể ảnh hưởng cả node. Cả hai đều có lý; điều quan trọng là bạn quyết định **có ý thức** chứ không để mặc default của template.
+> **Chính kiến (điểm còn tranh cãi trong ngành):** với service latency-sensitive, tôi nghiêng về **bỏ CPU limit, giữ CPU request đủ lớn**. Lập luận: trọng số theo `requests` đã đảm bảo công bằng khi máy bận; limit chỉ thêm một cơ chế phạt phi tuyến khi máy đang rảnh. Phía phản đối có bằng chứng thật: Twitter **từng** chạy không quota, và đa số chủ service không ước lượng nổi hiệu năng khi máy bận, nên họ mới bật quota. Cả hai đều có lý; điều quan trọng là bạn quyết định **có ý thức** chứ không để mặc default của template. Nếu bỏ limit, nhớ đặt `ActiveProcessorCount`.
 >
 > Với memory thì ngược lại: **luôn đặt `limits.memory == requests.memory`** và cấu hình `-XX:MaxRAMPercentage` bên trong. Memory không co giãn được như CPU.
 
@@ -452,7 +500,7 @@ grep ctxt_switches /proc/<pid>/status
 - **Voluntary**: thread tự block (I/O, park, futex wait). Cao = nhiều blocking, có thể bình thường.
 - **Involuntary**: bị scheduler cướp CPU. Cao = quá nhiều runnable thread hoặc bị throttle.
 
-Involuntary cao với số thread thấp là dấu hiệu throttling khá tin cậy.
+Involuntary cao dù ít thread là một gợi ý về throttling. Xác nhận bằng `cpu.stat`, đừng kết luận từ con số này.
 
 ---
 
@@ -508,7 +556,7 @@ grep VmSwap /proc/<pid>/status    # phải là 0 kB
 sysctl vm.swappiness              # đặt 1 hoặc 0
 ```
 
-K8s mặc định tắt swap (kubelet từ chối start nếu có swap, trừ khi bật `NodeSwap` feature gate). Với JVM, nên giữ nguyên trạng thái tắt.
+Trên Kubernetes, kubelet mặc định không chịu khởi động khi node có swap (`failSwapOn`). Nếu đặt `failSwapOn: false`, workload vẫn được cấp 0 swap cho tới khi quản trị viên đổi `memorySwap.swapBehavior`. Với node chạy JVM, nên giữ trạng thái không swap.
 
 ---
 
@@ -544,6 +592,79 @@ Kiểm chứng nhanh bằng JMH:
 Kỳ vọng 20-30ns/op. Nếu thấy 1000ns/op, bạn có vấn đề clocksource.
 
 ---
+
+## Case production
+
+### Indeed: bị throttle nặng dù CPU chưa dùng hết
+
+**Bối cảnh.** Hệ thống container của Indeed đặt CPU limit cứng. Sau khi Linux 4.18 ra mắt, độ trễ phần đuôi của các ứng dụng web tăng.
+
+**Triệu chứng.** Đồ thị CPU bình thường, nhưng lúc nào độ trễ cao thì `nr_throttled` cũng cao. Một ứng dụng chậm nhất tới hơn 2 giây.
+
+**Cơ chế.** Kernel chia quota xuống từng CPU theo lát 5 ms. Thread chạy xong sớm thì phần dư được trả lại, **trừ 1 ms giữ lại trên CPU đó**. Máy 88 core có thể kẹt 87 ms quota mỗi period theo cách này, gần một CPU.
+
+Trước 4.18, nhờ một lỗi cũ, phần 1 ms kẹt lại không bao giờ hết hạn nên không ai thấy gì. Commit `512ac999d275` sửa lỗi đó đúng như thiết kế, và phần kẹt lại bắt đầu bị hủy cuối mỗi period. Ứng dụng Java với rất nhiều worker thread nhỏ chịu nặng nhất.
+
+**Cách xử lý.** Nhóm viết một chương trình tái hiện, dùng `git bisect` tìm commit, rồi đưa bản sửa vào kernel: bỏ hẳn việc hết hạn. Bản sửa có từ Linux 5.4 và được đưa về 4.14.154, 4.19.84, 5.3.9. Trường hợp xấu nhất giảm từ hơn 2 giây còn 30 ms.
+
+**Áp vào hệ thống của bạn.**
+
+- Theo dõi `nr_throttled / nr_periods`, không chỉ `%CPU`. Indeed chọn tỉ lệ này thay cho `throttled_time` vì số sau phụ thuộc số thread.
+- `uname -r` trên node. Kernel cũ hơn các bản trên thì nâng kernel trước khi chỉnh JVM.
+- Cùng một ứng dụng bị throttle nhiều hơn khi chuyển sang máy nhiều core là dấu hiệu của kiểu lỗi này.
+
+**Giới hạn.** Trên kernel hiện nay lỗi này đã hết. Nếu vẫn bị throttle, nguyên nhân gần như chắc chắn là quá nhiều thread, như case dưới.
+
+### Twitter: mới dùng 40% quota đã vi phạm SLO
+
+**Bối cảnh.** Tài liệu nội bộ của Twitter tháng 4/2019, được Dan Luu công bố lại. Service lớn nhất của họ được cấp 20 core. Các service nặng CPU nhìn chung bắt đầu hỏng ở khoảng 50% CPU được cấp.
+
+**Triệu chứng.** Service vượt SLO khi trung bình mới dùng khoảng 8 core, tức là 40% quota. Muốn an toàn thì phải xin dư CPU.
+
+**Cơ chế.** Số trung bình che mất các đỉnh. Biểu đồ lấy mẫu mỗi 10 ms cho thấy có lúc dùng hơn 20 core, vì tổng số thread lớn hơn nhiều số core được cấp. Quota hết sớm, cả container đứng yên.
+
+Trong lúc đứng yên request vẫn tới, nên khi chạy lại service có nhiều việc hơn trước và lại bị bóp sớm hơn. Họ gọi đây là *vòng xoáy chết vì throttling*.
+
+Nguồn của số thread: nhiều pool, mỗi pool lấy cỡ gấp đôi số core được cấp, hoặc gấp đôi số core của **máy**.
+
+**Cách xử lý.** Giảm cỡ các pool: service đó chịu được khoảng 2 lần tải với cùng tài nguyên. Về sau họ tách việc của ứng dụng khỏi thread I/O, kết hợp đặt lại cỡ pool, giảm 15–60% chi phí tùy service. Họ cũng viết bản vá kernel nội bộ, không cho container dùng quá số core của quota tại bất kỳ lúc nào.
+
+**Áp vào hệ thống của bạn.**
+
+- Lấy thread dump lúc tải cao, đếm thread `RUNNABLE` theo tên pool, so tổng với `limits.cpu`. Lưu ý `RUNNABLE` của Java gồm cả thread đang chờ socket.
+- Vẽ CPU theo cửa sổ ngắn. Đồ thị một điểm mỗi phút không bao giờ thấy được đỉnh 10 ms.
+- Load test tới điểm gãy và ghi lại tỉ lệ `CPU dùng / limit` lúc đó. Gãy ở 40–50% là lý do để rà pool, không phải để xin thêm CPU.
+
+**Giới hạn.** Số liệu chi phí bị lược bớt trong bản công bố, và nền tảng là Mesos với Finagle. Cơ chế thì giống hệt trên Kubernetes.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+**Case**
+
+- Indeed Engineering, [Unthrottled: Fixing CPU Limits in the Cloud](https://engineering.indeedblog.com/blog/2019/12/unthrottled-fixing-cpu-limits-in-the-cloud/) và [phần 2: How a Valid Fix Becomes a Regression](https://engineering.indeedblog.com/blog/2019/12/cpu-throttling-regression-fix/) (12/2019)
+- Dan Luu, David Mackey, [The container throttling problem](https://danluu.com/cgroup-throttling/) (viết 04/2019, công bố kèm kết quả 12/2021)
+
+**Kernel và Kubernetes**
+
+- Linux, [Control Group v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) (`cpu.max`, `cpu.max.burst`, `memory.max`)
+- Linux, [CFS Bandwidth Control](https://docs.kernel.org/scheduler/sched-bwc.html) và [EEVDF Scheduler](https://docs.kernel.org/scheduler/sched-eevdf.html)
+- Linux, [Transparent Hugepage Support](https://docs.kernel.org/admin-guide/mm/transhuge.html)
+- Kubernetes, [CPU Management Policies](https://kubernetes.io/docs/tasks/administer-cluster/cpu-management-policies/), [Feature Gates](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/), [Swap memory management](https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/)
+
+**JDK**
+
+- [JEP 444: Virtual Threads](https://openjdk.org/jeps/444), [JEP 491: Synchronize Virtual Threads without Pinning](https://openjdk.org/jeps/491), [JEP 454: Foreign Function & Memory API](https://openjdk.org/jeps/454)
+- Mã nguồn JDK 21, [`cgroupUtil_linux.cpp`](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/os/linux/cgroupUtil_linux.cpp) (cách tính số CPU) và `ProcessImpl.java` ở các bản [11](https://github.com/openjdk/jdk11u/blob/master/src/java.base/unix/classes/java/lang/ProcessImpl.java), [21](https://github.com/openjdk/jdk21u/blob/master/src/java.base/unix/classes/java/lang/ProcessImpl.java)
+
+**Đọc thêm**
+
+- [Operating Systems: Three Easy Pieces](https://pages.cs.wisc.edu/~remzi/OSTEP/), sách miễn phí về hệ điều hành
+- [MIT 6.1810](https://pdos.csail.mit.edu/6.1810/), khóa học tự viết một phần kernel
+- Uber, [Avoiding CPU Throttling in a Containerized Environment](https://www.uber.com/en-IN/blog/avoiding-cpu-throttling-in-a-containerized-environment/): chuyển từ quota sang cpuset. Tôi chưa đọc được bản đầy đủ nên không trích số liệu
 
 ---
 

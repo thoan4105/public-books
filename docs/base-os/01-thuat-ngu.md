@@ -1,4 +1,4 @@
-> **Tầng 0 — Nền tảng trước JVM** · Phần 1/7
+> **Tầng 0 — Nền tảng trước JVM** · Phần 1/8
 > [⌂ Mục lục](README.md) · [Phần 2 — Phần cứng →](02-phan-cung.md)
 
 ---
@@ -39,7 +39,7 @@
 
 **Nanosecond (ns), microsecond (µs), millisecond (ms)**
 `1 ms = 1.000 µs = 1.000.000 ns`. Thang đo hay dùng: cache ~1ns, RAM ~80ns, context switch ~3µs, GC pause ~20ms, request HTTP ~50ms.
-*Mẹo ghi nhớ:* nếu 1 chu kỳ CPU là 1 giây thì đọc RAM là ~3 phút, đọc SSD là ~1 ngày.
+*Mẹo ghi nhớ:* nếu 1 chu kỳ CPU (0,33 ns) là 1 giây thì đọc RAM (~80 ns) là khoảng 4 phút, đọc SSD (~100 µs) là hơn 3 ngày.
 
 **IPC (Instructions Per Cycle)**
 Số lệnh CPU hoàn thành được trung bình mỗi chu kỳ. CPU hiện đại lý thuyết đạt 4-6. Thực tế code Java thường 1-2.
@@ -89,7 +89,7 @@ Cấu trúc dữ liệu đếm số mẫu rơi vào từng khoảng giá trị (
 ## 0.2 Bộ nhớ và cache
 
 **Memory wall (bức tường bộ nhớ)**
-Hiện tượng: từ 1990 tới nay tốc độ CPU tăng ~1000 lần, nhưng tốc độ (latency) của RAM chỉ cải thiện vài lần. Khoảng cách ngày càng lớn giữa "CPU tính nhanh cỡ nào" và "lấy dữ liệu về nhanh cỡ nào".
+Hiện tượng: qua nhiều thập kỷ, tốc độ tính của CPU tăng nhanh hơn hẳn mức giảm độ trễ của RAM. Khoảng cách ngày càng lớn giữa "CPU tính nhanh cỡ nào" và "lấy dữ liệu về nhanh cỡ nào".
 *Hệ quả:* toàn bộ kiến trúc cache hiện đại tồn tại chỉ để **che giấu** khoảng cách này. Và trong phần lớn ứng dụng Java thực tế, bottleneck là chờ bộ nhớ chứ không phải thiếu sức tính.
 
 **Cache (bộ nhớ đệm CPU)**
@@ -203,7 +203,7 @@ Thao tác một core phải làm **trước khi được ghi** vào một cache 
 Thông điệp gửi tới các core khác: "bản sao cache line này của anh không còn dùng được nữa". Là bước trong RFO.
 
 **HITM (Hit Modified)**
-Tình huống: core A muốn đọc một cache line mà core B đang giữ ở trạng thái Modified. Dữ liệu phải chuyển từ cache của B sang A. Tốn 80-120 chu kỳ (~30-40ns) — **đắt hơn cả đọc từ RAM** trên nhiều hệ thống.
+Tình huống: core A muốn đọc một cache line mà core B đang giữ ở trạng thái Modified. Dữ liệu phải chuyển từ cache của B sang A. Tốn 80-120 chu kỳ (~30-40ns) trong cùng socket, đắt gấp 2-3 lần một L3 hit thường. Nếu line nằm ở **socket khác** thì ngang hoặc hơn đọc từ RAM.
 *Là chỉ báo chính của false sharing.* Công cụ `perf c2c` đo trực tiếp chỉ số này.
 
 **Granularity of coherence (độ mịn của coherence)**
@@ -310,7 +310,7 @@ Chiến lược mặc định: OS chỉ cấp page vật lý thật khi chương
 | **RSS** (Resident Set Size) | **RAM vật lý thật** đang chiếm | `VmRSS`, cột RES |
 | **Touched** | Số page đã bị chạm ít nhất một lần | ≈ RSS |
 
-Kernel quyết định OOMKill dựa trên **RSS**, không phải VIRT. Cột VIRT gần như vô dụng với JVM.
+Trong container, OOMKill xảy ra khi `memory.current` của cgroup (chủ yếu là RSS) chạm `memory.max` mà không thu hồi được nữa; không liên quan tới VIRT. Cột VIRT gần như vô dụng với JVM.
 
 **mmap / mprotect / madvise**
 Ba lời gọi hệ thống về bộ nhớ:
@@ -348,7 +348,7 @@ Một page **vật lý** trong RAM. Page (ảo) được ánh xạ tới page fr
 
 **Copy-on-write (COW)**
 Kỹ thuật "sao chép lười": khi cần nhân bản một vùng nhớ, kernel không copy gì, chỉ cho hai bên trỏ vào **cùng page vật lý** và đánh dấu read-only. Chỉ khi một bên ghi, page fault mới kích hoạt và kernel copy **đúng page đó**.
-*Ba chỗ gặp trong JVM:* `fork()` khi gọi `Runtime.exec()` (JDK 13+ dùng `posix_spawn` để tránh), CDS archive chia sẻ metadata class giữa nhiều JVM, và `MAP_PRIVATE` file-backed nói chung.
+*Chỗ gặp trong JVM:* CDS archive chia sẻ metadata class giữa nhiều JVM, và `MAP_PRIVATE` file-backed nói chung.
 
 **PSS (Proportional Set Size)**
 Biến thể của RSS có chia đều page dùng chung: một page được 4 tiến trình dùng thì mỗi tiến trình tính 1/4. Vì COW và page cache dùng chung, **cộng RSS của mọi tiến trình có thể vượt RAM vật lý** mà máy vẫn bình thường — lúc đó PSS mới là con số đúng. Xem `/proc/<pid>/smaps_rollup`.
@@ -357,8 +357,8 @@ Biến thể của RSS có chia đều page dùng chung: một page được 4 t
 Chính sách Linux cho phép hứa nhiều bộ nhớ hơn thực có (`vm.overcommit_memory`), vì đa số chương trình không chạm hết chỗ đã xin. JVM khai thác điều này để `mmap` toàn bộ `-Xmx` lúc khởi động. *Trong container có `memory.max` thì lời hứa này không cứu bạn:* chạm tới đâu tính tới đó.
 
 **MappedByteBuffer / Zero-copy**
-`FileChannel.map()` tạo file-backed mapping: đọc file mà **không copy** từ page cache sang buffer ứng dụng. Là cơ chế "zero-copy" mà Kafka hay được nhắc.
-*Hai bẫy:* truy cập page chưa nạp gây **major page fault** — nếu rơi vào lúc GC đang STW thì pause nổ; và trước Java 21 không có cách unmap tất định (chỉ giải phóng khi `Cleaner` chạy).
+`FileChannel.map()` tạo file-backed mapping: đọc file mà **không copy** từ page cache sang buffer ứng dụng. Kafka gửi dữ liệu cho consumer bằng cơ chế khác, `sendfile`.
+*Hai bẫy:* truy cập page chưa nạp gây **major page fault** — nếu rơi vào lúc GC đang STW thì pause nổ; và kiểu `map()` cũ chỉ giải phóng khi `Cleaner` chạy; unmap đúng lúc cần `Arena`, chính thức từ JDK 22.
 
 **CDS (Class Data Sharing)**
 Cơ chế JVM lưu sẵn metadata class đã parse vào một archive, rồi `mmap` nó `MAP_PRIVATE` file-backed. Nhiều JVM trên cùng máy chia sẻ page vật lý nhờ COW. Giảm startup time và RSS tổng.
@@ -367,7 +367,7 @@ Cơ chế JVM lưu sẵn metadata class đã parse vào một archive, rồi `mm
 RAM mà kernel dùng để lưu đệm nội dung file. Khi bạn `write()`, dữ liệu vào page cache và hàm trả về ngay; kernel ghi xuống đĩa sau (**writeback**).
 
 **Dirty page (trang bẩn)**
-Page trong page cache đã bị sửa nhưng chưa ghi xuống đĩa. Khi tỉ lệ dirty vượt `vm.dirty_ratio` (mặc định 20%), kernel **chặn** tiến trình đang gọi `write()` cho tới khi flush bớt — Java thread đứng im mà không có log nào của JVM ghi nhận.
+Page trong page cache đã bị sửa nhưng chưa ghi xuống đĩa. Khi tỉ lệ dirty vượt `vm.dirty_ratio` (mặc định 20% **bộ nhớ khả dụng**, không phải tổng RAM), kernel **chặn** tiến trình đang gọi `write()` cho tới khi flush bớt — Java thread đứng im mà không có log nào của JVM ghi nhận.
 
 **Swap**
 Cơ chế kernel đẩy page ít dùng ra đĩa để giải phóng RAM. Với ứng dụng thường thì chấp nhận được; với JVM là thảm hoạ vì GC phải quét toàn bộ live set, gặp page bị swap out là major page fault ngay trong lúc đang stop-the-world.
@@ -438,7 +438,7 @@ Nguồn đồng hồ mà kernel dùng để đo thời gian. `tsc` (Time Stamp C
 Kiểm tra: `cat /sys/devices/system/clocksource/clocksource0/current_clocksource`
 
 **Scheduler (bộ định thời)**
-Thành phần kernel quyết định thread nào chạy trên core nào, lúc nào. Linux dùng CFS (< 6.6) hoặc EEVDF (≥ 6.6).
+Thành phần kernel quyết định thread nào chạy trên core nào, lúc nào. Linux dùng CFS, và bắt đầu chuyển sang EEVDF từ bản 6.6.
 
 **Runqueue (hàng đợi chạy)**
 Danh sách các thread **sẵn sàng chạy** nhưng đang chờ tới lượt. Runqueue dài = thiếu CPU. Là chỉ số **saturation** của CPU, quan trọng hơn chỉ số utilization (%CPU).
@@ -458,7 +458,7 @@ Cách cgroup giới hạn CPU: "trong mỗi **period** (mặc định 100ms), nh
 
 **Throttling (bóp CPU)**
 Khi nhóm dùng hết quota trước khi hết period, kernel **đóng băng toàn bộ nhóm** cho tới đầu period sau. Có thể đứng im tới 100ms.
-*Vì sao nguy hiểm với JVM:* GC dùng nhiều thread song song, đốt sạch quota rất nhanh, kéo theo cả ứng dụng bị đóng băng. Kiểm tra bằng `nr_throttled` trong `/sys/fs/cgroup/cpu.stat`.
+*Vì sao nguy hiểm với JVM:* nhiều thread chạy cùng lúc (GC, pool của ứng dụng) đốt sạch quota rất nhanh, kéo theo cả ứng dụng đứng yên. Kiểm tra bằng `nr_throttled` trong `/sys/fs/cgroup/cpu.stat`.
 
 **OOMKilled vs OutOfMemoryError** *(hai thứ hoàn toàn khác nhau)*
 
@@ -487,6 +487,12 @@ Chênh lệch 100-1000 lần giữa hai đường là lý do chi phí lock là *
 **Spin (quay vòng chờ)**
 Thay vì ngủ ngay, thread lặp vô ích một lúc để chờ lock được thả. Đáng làm nếu critical section ngắn hơn chi phí park+unpark. JVM dùng **adaptive spinning** — tự điều chỉnh số vòng spin theo lịch sử của từng lock.
 
+**Carrier thread và pinning**
+Carrier là OS thread chạy các virtual thread. **Pinning** (bị ghim) là khi virtual thread chờ mà không gỡ được khỏi carrier, làm carrier chờ theo. Trên JDK 21–23 xảy ra khi chờ trong `synchronized`; từ JDK 24 chỉ còn khi có native frame. Chi tiết ở [B4](03-he-dieu-hanh.md#virtual-thread-bị-ghim-vào-carrier).
+
+**cpuset**
+Cách giới hạn CPU khác quota: chỉ định hẳn những CPU nào được dùng. Không có throttling, đổi lại không mượn được CPU rảnh.
+
 **park / unpark**
 Cơ chế của Java để đưa thread vào trạng thái ngủ (`park`) và đánh thức (`unpark`). Bên dưới là futex trên Linux.
 
@@ -504,8 +510,10 @@ Trình biên dịch chạy **lúc runtime**, dịch bytecode thành mã máy khi
 JVM biên dịch theo nhiều tầng:
 
 - **Interpreter**: chạy bytecode trực tiếp, chậm 20-100 lần
-- **C1** (~1500 lần gọi): biên dịch nhanh, tối ưu vừa phải, đồng thời **thu thập profile**
-- **C2** (~10000 lần gọi): biên dịch chậm, tối ưu tối đa, dựa trên profile mà C1 thu được
+- **C1** (từ khoảng 200 lần gọi): biên dịch nhanh, tối ưu vừa phải, đồng thời **thu thập profile**
+- **C2** (từ khoảng 5.000 lần gọi): biên dịch chậm, tối ưu tối đa, dựa trên profile mà C1 thu được
+
+Ngưỡng trên là `Tier3InvocationThreshold` và `Tier4InvocationThreshold` của JDK 21; vòng lặp có ngưỡng riêng. Xem bằng `java -XX:+PrintFlagsFinal -version`.
 
 **Warmup (khởi động nóng)**
 Giai đoạn đầu khi code còn chạy ở interpreter/C1, chưa đạt hiệu năng đỉnh. **Mọi phép đo không có warmup là đo compiler chứ không đo code.**
@@ -604,7 +612,7 @@ Công cụ tạo request giả để đo hệ thống: wrk, wrk2, JMeter, Gatlin
 Closed-loop gây coordinated omission.
 
 **Coordinated omission (bỏ sót có phối hợp)**
-Sai lầm đo lường: khi hệ thống chậm lại, bộ đo cũng tự động chậm theo, nên **đúng lúc hệ thống tệ nhất thì lấy được ít mẫu nhất**. Kết quả: p99 bị đánh giá thấp 10-100 lần.
+Sai lầm đo lường: khi hệ thống chậm lại, bộ đo cũng tự động chậm theo, nên **đúng lúc hệ thống tệ nhất thì lấy được ít mẫu nhất**. Kết quả: p99 bị đánh giá thấp nhiều lần; [Lab 6](08-lab-chay-duoc.md#lab-6-cùng-một-sự-cố-hai-con-số-p99) cho 4 ms so với 910 ms.
 *Nguy hiểm nhất ở chỗ:* kết quả sai vẫn trông rất hợp lý, không có cảnh báo gì.
 
 **HdrHistogram**
@@ -667,18 +675,18 @@ Syscall buộc dữ liệu của một file thực sự xuống thiết bị b�
 - `fsync`: dữ liệu **và** toàn bộ metadata (mtime, size...)
 - `fdatasync`: dữ liệu và chỉ phần metadata cần để đọc lại được — **rẻ hơn**, đủ dùng khi file đã preallocate
 
-*Đặc tính quan trọng nhất:* **`fsync` là một hàng rào, không phải một phép chuyển dữ liệu.** Chi phí không tỉ lệ với lượng byte — ghi 4KB rồi fsync và ghi 4MB rồi fsync tốn gần bằng nhau. Đây là nền tảng của group commit.
+*Đặc tính quan trọng nhất:* với lượng ghi nhỏ, chi phí `fsync` **gần như cố định**. Đo trên một ổ NVMe tiêu dùng, 4 KB và 1 MB đều khoảng 3 ms; tới 16 MB mới lên 14 ms. Đây là nền tảng của group commit.
 
 *Trong Java:* `channel.force(true)` ≈ `fsync`, `channel.force(false)` ≈ `fdatasync`. **`flush()` của stream KHÔNG phải fsync** — nó chỉ đẩy từ buffer JVM xuống page cache.
 
 **Group commit**
-Kỹ thuật gom nhiều transaction vào **một** lần `fsync`. Vì fsync là hàng rào có chi phí cố định, gom 100 transaction làm throughput tăng 100 lần trong khi latency mỗi transaction gần như không đổi. Chính là Little's Law áp dụng cho I/O.
+Kỹ thuật gom nhiều transaction vào **một** lần `fsync`. Một `fsync` nhỏ có chi phí gần như cố định, nên gom càng nhiều transaction thì mỗi transaction gánh càng ít. Chính là Little's Law áp dụng cho I/O.
 
 **`O_DIRECT`**
 Cờ mở file yêu cầu bỏ qua page cache, đọc/ghi thẳng giữa buffer ứng dụng và thiết bị. Tránh double-buffering, nhưng đòi hỏi alignment nghiêm ngặt và mất readahead. Oracle và MySQL/InnoDB dùng; **PostgreSQL cố tình không dùng cho data file** vì dựa vào page cache của OS.
 
 **Volatile write cache**
-DRAM trên chính ổ đĩa. Ổ xác nhận ghi xong khi dữ liệu mới vào đây, chưa xuống NAND. `fsync` phát lệnh FLUSH để buộc đẩy xuống. **Một số ổ tiêu dùng bỏ qua lệnh này** để trông nhanh hơn — nghĩa là `fsync` của bạn không có ý nghĩa.
+DRAM trên chính ổ đĩa. Ổ xác nhận ghi xong khi dữ liệu mới vào đây, chưa xuống NAND. `fsync` phát lệnh FLUSH để buộc đẩy xuống. Nếu ổ hoặc controller không làm đúng lệnh này, `fsync` báo xong mà dữ liệu vẫn mất khi cúp điện.
 
 **PLP (Power Loss Protection)**
 Tụ điện trên SSD doanh nghiệp, đủ năng lượng để xả write cache xuống NAND khi mất điện. Có PLP thì `fsync` vừa nhanh vừa trung thực (~50-200µs). Không có thì hoặc chậm (~10ms) hoặc nói dối.
@@ -705,7 +713,7 @@ Nguyên tắc: ghi ý định vào log **tuần tự** và `fsync` log, trước
 Kernel phát hiện pattern đọc tuần tự và nạp trước các block kế tiếp. **Chính là prefetcher của cache, ở thang thời gian lớn hơn ba bậc** — và cùng điều kiện: chỉ hoạt động khi pattern đoán được.
 
 **Zero-copy**
-Chuyển dữ liệu mà không copy qua userspace. `sendfile()` (Java: `FileChannel.transferTo`) copy thẳng page cache → socket; `mmap` cho phép đọc file không copy. Là cơ chế nền của Kafka.
+Chuyển dữ liệu mà không copy qua userspace. `sendfile()` (Java: `FileChannel.transferTo`) copy thẳng page cache → socket; `mmap` cho phép đọc file không copy. Kafka dùng `sendfile` khi gửi log cho consumer.
 
 **`fio`**
 Công cụ benchmark I/O chuẩn, mô phỏng được pattern thật (block size, queue depth, fsync, random/sequential). **Dùng `fio`, không dùng `dd`** — `dd` chỉ đo ghi tuần tự QD1, không phản ánh workload DB.
@@ -724,7 +732,7 @@ Công cụ đo trực tiếp latency `fsync` của thiết bị bằng mọi ph�
 **SYN queue vs Accept queue** — *cặp khái niệm quan trọng nhất trong nhóm này*
 Server có **hai** hàng đợi, không phải một:
 
-- **SYN queue**: kết nối đang bắt tay dở. Giới hạn `net.ipv4.tcp_max_syn_backlog`
+- **SYN queue**: kết nối đang bắt tay dở. Giới hạn cũng là `min(listen(backlog), net.core.somaxconn)`. Đầy thì kernel chuyển sang SYN cookie (mặc định bật). `tcp_max_syn_backlog` chỉ còn tác dụng khi tắt SYN cookie
 - **Accept queue**: đã ESTABLISHED, **đang chờ ứng dụng gọi `accept()`**. Giới hạn `min(listen(backlog), net.core.somaxconn)`
 
 *Vì sao phải nhớ:* accept queue tràn thì kernel **drop im lặng** (mặc định). Client thấy timeout, server **không thấy gì cả** — không log, không exception. `ss -lnt`: với listening socket, `Recv-Q` là độ dài hiện tại, `Send-Q` là giới hạn.
@@ -750,7 +758,7 @@ Window thực tế = `min(cwnd, rwnd)`.
 
 **Slow start**
 TCP khởi đầu ở `initcwnd` ≈ 10 gói (~14KB), nhân đôi mỗi RTT. Response 100KB trên kết nối mới cần ~4 RTT chỉ vì slow start. **Đây là lý do lớn nhất khiến tái sử dụng kết nối quan trọng** — quan trọng hơn cả tiết kiệm handshake.
-*Bẫy:* `tcp_slow_start_after_idle=1` (mặc định) reset `cwnd` khi kết nối nằm im quá một RTO. Pool giữ được kết nối nhưng không giữ được tốc độ.
+*Bẫy:* `tcp_slow_start_after_idle=1` (mặc định) thu nhỏ `cwnd` khi kết nối nằm im quá một RTO. Pool giữ được kết nối nhưng không giữ được tốc độ.
 
 **Nagle + Delayed ACK**
 Hai tối ưu hợp lý riêng lẻ, kết hợp thành **stall 40ms**: Nagle giữ dữ liệu nhỏ chờ ACK, delayed ACK giữ ACK chờ tối đa 40ms. Triệu chứng: latency hai cụm, ~1ms và ~40ms, không có gì ở giữa. Chữa bằng gộp write, hoặc `TCP_NODELAY`.
@@ -786,7 +794,7 @@ Một mục bị kẹt chặn cả hàng phía sau.
 **Khoảng cách tối đa giữa hai lần có byte về**, KHÔNG phải tổng thời gian request. Server nhả 1 byte mỗi 9 giây sẽ không bao giờ timeout với `read-timeout: 10000`. Đây là hiểu nhầm phổ biến nhất về timeout.
 
 **`connection-request-timeout`**
-Thời gian chờ để **lấy được** một connection từ pool. Mặc định vô hạn ở nhiều client. **Đây là chốt chặn quan trọng nhất chống cascading failure**, và cũng là tham số hay bị quên nhất.
+Thời gian chờ để **lấy được** một connection từ pool. Mặc định 3 phút ở Apache HttpClient 5 và OpenFeign, coi như vô hạn. **Đây là chốt chặn quan trọng nhất chống cascading failure**, và cũng là tham số hay bị quên nhất.
 
 **Bulkhead**
 Mẫu thiết kế cách ly sự cố: giới hạn tài nguyên một thành phần được dùng, để nó hỏng thì không kéo cả hệ thống. Connection pool và bounded queue của thread pool đều là bulkhead.
@@ -794,6 +802,18 @@ Mẫu thiết kế cách ly sự cố: giới hạn tài nguyên một thành ph
 **Timeout budget**
 Nguyên tắc: timeout phải **giảm dần** khi đi sâu vào chuỗi gọi. API có SLA 1s mà cho downstream 10s thì timeout của bạn vô nghĩa.
 
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+Trang này là bảng tra cứu; nguồn của từng chủ đề nằm cuối bài tương ứng: [Phần 2](02-phan-cung.md#nguồn-tham-khảo), [Phần 3](03-he-dieu-hanh.md#nguồn-tham-khảo), [Phần 4](04-io.md#nguồn-tham-khảo), [Phần 5](05-networking.md#nguồn-tham-khảo), [Phần 6](06-phuong-phap-do.md#nguồn-tham-khảo).
+
+- Linux, [IP Sysctl](https://docs.kernel.org/networking/ip-sysctl.html), [sysctl vm](https://docs.kernel.org/admin-guide/sysctl/vm.html), [Control Group v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+- [JEP 491: Synchronize Virtual Threads without Pinning](https://openjdk.org/jeps/491)
+
+Các con số ns, µs không kèm nguồn là bậc độ lớn để ước lượng.
 
 ---
 

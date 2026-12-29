@@ -79,6 +79,7 @@ nav:
       - "5. Networking": base-os/05-networking.md
       - "6. Phương pháp đo": base-os/06-phuong-phap-do.md
       - "7. Lab, lỗi production, câu hỏi và lộ trình": base-os/07-lab-va-on-tap.md
+      - "8. Lab chạy được": base-os/08-lab-chay-duoc.md
     - "Database Internals":
       - "Giới thiệu": database-internals/README.md
       - "Tầng 0: Nền tảng":

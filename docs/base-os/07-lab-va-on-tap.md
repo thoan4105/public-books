@@ -1,11 +1,11 @@
-> **Tầng 0 — Nền tảng trước JVM** · Phần 7/7
-> [⌂ Mục lục](README.md) · [← Phần 6 — Phương pháp đo](06-phuong-phap-do.md)
+> **Tầng 0 — Nền tảng trước JVM** · Phần 7/8
+> [⌂ Mục lục](README.md) · [← Phần 6 — Phương pháp đo](06-phuong-phap-do.md) · [Phần 8 — Lab chạy được →](08-lab-chay-duoc.md)
 
 ---
 
 # Phần 7 — Lab, lỗi production, câu hỏi và lộ trình
 
-18 bài lab, 14 lỗi thường gặp, 21 câu hỏi mức Senior/Architect, checklist môi trường và tiêu chí tự đánh giá.
+38 đề lab, 14 lỗi thường gặp, 48 câu hỏi mức Senior/Architect, checklist môi trường và tiêu chí tự đánh giá.
 
 | | |
 |---|---|
@@ -25,20 +25,23 @@
 
 ## D. LAB
 
+!!! info "Đề bài và lab có sẵn mã"
+    Bảng này là **đề bài** để bạn tự dựng; cột "Tín hiệu kỳ vọng" là dự đoán, chưa phải kết quả đo. Sáu lab đã có mã chạy được và số đo thật nằm ở [Phần 8](08-lab-chay-duoc.md), gồm các đề 3, 4, 5, 13, 24, một phần của 9 và 26.
+
 > Phương pháp bắt buộc: **viết giả thuyết và tín hiệu kỳ vọng TRƯỚC khi chạy.** Không làm bước này thì bạn chỉ đang xác nhận thứ mình đã biết.
 
 | # | Lab | Cách làm | Tín hiệu kỳ vọng | Học được |
 |---|---|---|---|---|
 | 1 | Xác minh clocksource | JMH `System.nanoTime()` | 20-30ns/op nếu TSC | Nền tảng cho mọi đo lường sau |
 | 2 | Cache line size | JMH stride 1,2,4...128 byte trên mảng lớn | Gãy khúc ở 64B | Xác nhận hằng số 64B bằng tay |
-| 3 | MLP | Duyệt mảng tuần tự vs pointer chase (random permutation) | Chênh 20-50× dù cùng số lần truy cập | Dependent load phá MLP |
-| 4 | Conflict miss | `double[512][512]` vs `[512][513]`, duyệt theo cột | `[513]` nhanh hơn rõ rệt | Set-associative |
+| 3 | MLP | Duyệt mảng tuần tự vs pointer chase (random permutation) | Chênh trên 100× dù cùng số lần truy cập | Dependent load phá MLP |
+| 4 | Conflict miss | Mảng phẳng `double[512*1024]` vs `double[512*1032]`, duyệt theo cột | 1032 cột nhanh hơn khoảng 3 lần | Set-associative |
 | 5 | False sharing | 2 thread ghi 2 field `long` liền nhau, có/không `@Contended` | 5-20× | RFO ping-pong |
 | 6 | `perf c2c` | Chạy lab 5 dưới `perf c2c record` | Report chỉ đúng offset trong line | Công cụ quyết định |
 | 7 | Đọc assembly volatile | JMH `-prof perfasm` trên volatile read/write | `lock addl` ở write, `mov` trần ở read | Chi phí thật của `volatile` |
 | 8 | JIT hoisting | `while(!stopped)` non-volatile, thread khác set sau 1s | Treo vĩnh viễn sau khi C2 compile | JIT reorder mạnh hơn hardware |
-| **9** | **CPU throttling** | Container `--cpus=1`, `ParallelGCThreads=16`, tạo GC pressure | `nr_throttled` tăng, TTSP nổ | Nguyên nhân pause số 1 trong container |
-| 10 | `ActiveProcessorCount` | `-Xlog:os+container=trace` với/không limits | JVM thấy sai số core | Bẫy container phổ biến nhất |
+| **9** | **CPU throttling** | Container `--cpus=1`, ép `-XX:+UseParallelGC -XX:ParallelGCThreads=16`, tạo GC pressure | `nr_throttled` tăng, TTSP nổ | Nguyên nhân pause số 1 trong container |
+| 10 | `ActiveProcessorCount` | `-Xlog:os+container=trace` với `--cpus=2`, `--cpus=0.5`, và chỉ `--cpu-shares` | 2 CPU; 1 CPU và Serial GC; toàn bộ CPU của máy | JVM đọc quota, không đọc requests |
 | **11** | **THP stall** | THP `always`+`defrag=always`, fragment RAM rồi allocate lớn | `compact_stall` tăng, canary thấy stall vài trăm ms | Pause vô hình với JVM |
 | 12 | AlwaysPreTouch | Có/không, đo p999 canary trong 60s đầu | Không pretouch: spike rải rác | Demand paging |
 | **13** | **Coordinated omission** | Cùng service, `wrk` vs `wrk2` cùng rps, chèn stall 200ms | p99 chênh 10-50× | Bài học đắt nhất phần C |
@@ -48,18 +51,18 @@
 | 17 | Thread không bằng parallelism | Task CPU-bound thuần, pool size 1→8→64→1000 trên máy 8 core | Throughput đi ngang rồi giảm sau khi vượt số core | Concurrency ≠ parallelism |
 | 18 | Chi phí thread lên GC | 100 vs 4000 thread idle, đo pause và TTSP | Pause dài hơn dù heap không đổi | Thread stack là GC root |
 | 19 | TLB miss vs cache miss | Duyệt mảng 100MB với/không huge page, `perf stat -e dTLB-load-misses,cache-misses` | Huge page giảm mạnh dTLB-miss, cache-miss gần như không đổi | Hai tầng cache độc lập |
-| 20 | Copy-on-write | JVM heap 8GB đã pretouch, gọi `Runtime.exec("echo")` 100 lần; so `POSIX_SPAWN` vs `FORK` | `FORK` chậm hơn hẳn, RSS nhảy tạm thời | COW + chi phí copy page table |
+| 20 | Copy-on-write | JVM heap 8GB đã pretouch, gọi `Runtime.exec("echo")` 100 lần; so `-Djdk.lang.Process.launchMechanism=POSIX_SPAWN` vs `FORK` | `FORK` chậm hơn hẳn, RSS nhảy tạm thời | COW + chi phí copy page table |
 | 21 | Stack vs heap | JMH: object escape vs không escape, `-prof gc` | Không escape → `0 B/op` | Escape analysis, vì sao stack rẻ hơn |
 | 22 | `MappedByteBuffer` vs `read()` | Đọc file 2GB bằng hai cách, đo throughput và major page fault | mmap nhanh hơn nhưng có major fault | Zero-copy và cái giá của nó |
 | 23 | RSS không cộng được | Chạy 10 JVM cùng image, so `Σ RSS` với `free -h` và với `Σ PSS` | Σ RSS vượt RAM thật | Page cache dùng chung, CDS |
-| **24** | **`fsync` là hàng rào** | `fio --fsync=1` với bs=4k, 64k, 1M | Latency gần như không đổi theo bs | Vì sao group commit hiệu quả |
+| **24** | **`fsync` nhỏ có giá cố định** | `fio --fsync=1` với bs=4k, 64k, 1M, 16M | Gần như không đổi tới khoảng 1M, sau đó tăng | Vì sao group commit hiệu quả |
 | **25** | **`pg_test_fsync`** | Chạy trên mọi loại storage bạn có (local NVMe, EBS, NFS) | Chênh nhau 10-100× | Tách "chậm vì DB" khỏi "chậm vì đĩa" |
 | 26 | Group commit | PostgreSQL `commit_delay=0` vs `=1000` với 50 client song song | TPS tăng mạnh, p99 tăng nhẹ | Little's Law cho I/O |
 | 27 | Queue depth | `fio --rw=randread --iodepth=1,4,16,64` trên NVMe | IOPS tăng gần tuyến tính rồi bão hoà | `IOPS = QD / latency` |
 | 28 | Dirty page throttling | Ghi liên tục 10GB, theo dõi `nr_dirty`; so `dirty_ratio` vs `dirty_bytes` | Có lúc `write()` bị chặn hẳn | Writer bị chặn mà JVM không biết |
 | 29 | Buffer vs syscall | Ghi 100MB bằng `FileOutputStream` từng byte vs `BufferedOutputStream` | Chênh 100-1000× | Chi phí syscall |
 | 30 | `flush()` ≠ `fsync()` | Ghi + `flush()`, `kill -9` JVM → dữ liệu còn; ghi + `flush()`, cắt điện VM → mất | Ba tầng buffer khác nhau | Mức bền vững |
-| **31** | **Accept queue tràn** | Server `backlog=5`, app `Thread.sleep` trong accept loop, bắn 200 kết nối | `ss -lnt` Recv-Q đầy, `ListenOverflows` tăng, client timeout mà server im lặng | Sự cố không dấu vết |
+| **31** | **Accept queue tràn** | Trên Linux: server `backlog=5`, app `Thread.sleep` trong accept loop, bắn 200 kết nối | `ss -lnt` Recv-Q đầy, `ListenOverflows` tăng, client timeout mà server im lặng | Sự cố không dấu vết |
 | 32 | Ephemeral port exhaustion | Vòng lặp mở/đóng kết nối tới cùng đích, không keep-alive | Cạn port sau ~28k kết nối, `Cannot assign requested address` | TIME_WAIT |
 | **33** | **Nagle + delayed ACK** | Client ghi header rồi body bằng 2 lần `write()`, không `TCP_NODELAY` | Latency hai cụm: ~1ms và ~40ms | Deadlock hai tối ưu |
 | 34 | Slow start | Đo thời gian tải 200KB: kết nối mới vs kết nối đã ấm; rồi bật/tắt `tcp_slow_start_after_idle` | Chênh nhiều lần | Vì sao pool quan trọng hơn ta tưởng |
@@ -81,7 +84,7 @@ triệu chứng → artifact quyết định → cơ chế → cách chữa → 
 ## E. LỖI THƯỜNG GẶP TRONG PRODUCTION
 
 1. **Đọc cột VIRT của `top` rồi kết luận JVM ăn nhiều RAM.** VIRT là reserved, gần như vô nghĩa với JVM.
-2. **Đặt `limits.cpu` mà không đặt `ActiveProcessorCount`.** JVM sizing thread pool theo số core sai → throttle → TTSP. Lỗi cấu hình JVM-trong-K8s phổ biến nhất.
+2. **Bỏ `limits.cpu` mà không đặt `ActiveProcessorCount`.** JVM thấy toàn bộ core của node và mở pool theo con số đó. Có limit thì JVM đọc đúng quota, nhưng pool của **ứng dụng** vẫn có thể vượt quota và bị throttle.
 3. **Để `THP=always` với `defrag=always`** rồi đi tìm nguyên nhân pause trong GC log.
 4. **Đo p99 bằng closed-loop generator** rồi tune JVM theo con số hư cấu.
 5. **`avg(p99)` trên dashboard.** Không có ý nghĩa toán học.
@@ -102,7 +105,7 @@ triệu chứng → artifact quyết định → cơ chế → cách chữa → 
 1. `volatile` có "flush cache" không? Nếu không thì nó làm gì, và cache đã luôn coherent thì tại sao vẫn cần nó?
 2. Vì sao chi phí `volatile` read/write đảo ngược giữa x86 và AArch64? Điều đó ảnh hưởng thế nào tới quyết định migrate sang Graviton?
 3. `List<Long>` chậm hơn `long[]` bao nhiêu, và bao nhiêu phần trăm của chênh lệch đó đến từ memory footprint, bao nhiêu từ MLP?
-4. Pod `limits.cpu: 2` trên node 64 core, JVM mặc định. Tính ra số học vì sao một young GC "10ms" trở thành stall 200ms.
+4. Pod `limits.cpu: 2` trên node 64 core. JVM 21 mặc định mở bao nhiêu GC thread? Nếu ai đó đặt `ActiveProcessorCount=64`, tính vì sao một young GC "10ms" kéo thành khoảng 200ms.
 5. Phân biệt reserved / committed / RSS / touched. Con số nào kernel dùng để quyết định OOMKill?
 6. Tại sao huge page ảnh hưởng tới GC pause? Trả lời bằng TLB reach và prefetcher, không bằng "huge page nhanh hơn".
 7. `THP=always` + `defrag=always` gây pause như thế nào, và vì sao pause đó không xuất hiện ở bất kỳ log nào của JVM?
@@ -124,21 +127,21 @@ triệu chứng → artifact quyết định → cơ chế → cách chữa → 
 23. "Heap đầy" — kể ba nghĩa khác nhau của từ heap trong ngữ cảnh JVM, và cách chẩn đoán khác nhau ra sao.
 24. Vì sao heap 31GB thường chứa được nhiều object hơn heap 33GB?
 25. Java heap nằm ở vùng nào trong không gian địa chỉ? Vì sao điều đó khiến heap dump vô dụng với native memory leak?
-26. Copy-on-write là gì? Vì sao JDK 13 đổi mặc định `Runtime.exec()` sang `posix_spawn`?
+26. Copy-on-write là gì? Vì sao `Runtime.exec()` trên Linux không chép page table của JVM theo mặc định?
 27. Vì sao cộng cột RES của `top` cho mọi tiến trình có thể ra số lớn hơn RAM vật lý mà máy vẫn chạy bình thường?
 28. `MappedByteBuffer` nhanh hơn `read()` nhờ cơ chế gì, và nó mang lại rủi ro gì cho GC pause?
 29. Vẽ chuỗi từ `write()` của ứng dụng tới NAND. Chỉ ra hai chỗ dữ liệu "có vẻ đã ghi xong nhưng chưa an toàn".
 30. `flush()` của Java, `fsync()` và write cache của ổ đĩa — ba thứ này xoá tầng buffer nào? Mất dữ liệu trong trường hợp nào?
-31. Vì sao `fsync` 4KB và `fsync` 4MB tốn gần bằng nhau? Suy ra vì sao group commit tăng throughput mà không giảm latency.
+31. Vì sao `fsync` sau khi ghi 4KB và 1MB tốn gần bằng nhau, còn 16MB thì không? Khi nào group commit làm giảm cả độ trễ, khi nào không?
 32. "PostgreSQL COMMIT chậm" — liệt kê thứ tự loại trừ từ tầng ứng dụng xuống tầng thiết bị. Công cụ nào cắt đôi không gian tìm kiếm nhanh nhất?
 33. Vì sao SSD doanh nghiệp đắt hơn SSD tiêu dùng cùng dung lượng nhiều lần? Điều đó ảnh hưởng gì tới `fsync`?
 34. `IOPS = QD / latency`. Ổ ghi 1 triệu IOPS trên tờ rơi, latency 80µs. Một luồng đọc tuần tự từng request đạt bao nhiêu IOPS?
 35. Vì sao PostgreSQL không dùng `O_DIRECT` cho data file, và điều đó ảnh hưởng thế nào tới cách đặt `memory.max` của container?
 36. `full_page_writes` giải quyết vấn đề gì? Cái giá là gì và nó biểu hiện ra sao trong biểu đồ WAL?
-37. Virtual thread có giúp gì cho file I/O không? Vì sao khác với socket I/O?
+37. Virtual thread có giúp gì cho file I/O không? Vì sao khác với socket I/O? Trên JDK 21, chờ trong `synchronized` thì chuyện gì xảy ra với carrier, và JDK 24 đổi điều gì?
 38. Chỉ ra **năm** chỗ trong Tầng 0 mà Little's Law xuất hiện. Điểm chung của cả năm là gì?
 39. Client báo timeout, server không có log nào cho request đó. Liệt kê các cơ chế có thể và cách phân biệt.
-40. Phân biệt SYN queue và accept queue. Ba tham số nào cùng quyết định giới hạn, và cái nào thắng?
+40. Phân biệt SYN queue và accept queue. Hai tham số nào quyết định giới hạn, cái nào thắng, và mỗi queue tràn thì kernel làm gì?
 41. Nhiều `CLOSE_WAIT` nói lên điều gì? Còn nhiều `TIME_WAIT` **ở phía server** thì sao?
 42. `read-timeout: 10000` đảm bảo điều gì và **không** đảm bảo điều gì? Cần thêm gì để có ràng buộc trên thật sự?
 43. Vì sao `connection-request-timeout` quan trọng hơn `connect-timeout` trong việc chống cascading failure?
@@ -157,8 +160,11 @@ triệu chứng → artifact quyết định → cơ chế → cách chữa → 
 **Tuần 1 — Phần cứng.** A1 → A6, lab 1-8.
 *Mục tiêu:* đọc được assembly do `-prof perfasm` sinh ra, dùng được `perf c2c`, giải thích được `volatile` bằng store buffer chứ không bằng ẩn dụ.
 
-**Tuần 2 — OS.** B1 → B9, lab 9-16.
+**Tuần 2 — OS.** B1 → B8, lab 9-23.
 *Mục tiêu:* đọc được `/proc` và `/sys` mà không tra Google, chẩn đoán được throttling trong 2 phút, có checklist môi trường mới.
+
+**Tuần 3 — I/O.** D1 → D8, lab 24-30.
+*Mục tiêu:* vẽ được chuỗi `write()` → NAND, đo được `fsync` của ổ, chẩn đoán được COMMIT chậm.
 
 **Tuần 4 — Networking.** E1 → E8, lab 31-38.
 *Mục tiêu:* chẩn đoán "client timeout, server im lặng", rà được ma trận timeout, giải thích connection pool giới hạn cái gì.
@@ -227,4 +233,4 @@ Tầng 0 xong thì quay lại mạch JVM với nền tảng vững hơn nhiều:
 
 ---
 
-[⌂ Mục lục](README.md) · [← Phần 6 — Phương pháp đo](06-phuong-phap-do.md)
+[⌂ Mục lục](README.md) · [← Phần 6 — Phương pháp đo](06-phuong-phap-do.md) · [Phần 8 — Lab chạy được →](08-lab-chay-duoc.md)

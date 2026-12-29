@@ -1,4 +1,4 @@
-> **Tầng 0 — Nền tảng trước JVM** · Phần 6/7
+> **Tầng 0 — Nền tảng trước JVM** · Phần 6/8
 > [⌂ Mục lục](README.md) · [← Phần 5 — Networking](05-networking.md) · [Phần 7 — Lab & ôn tập →](07-lab-va-on-tap.md)
 
 ---
@@ -12,6 +12,9 @@ Coordinated omission, thống kê latency, JMH, bộ công cụ, USE method. **�
 | **Cần nắm trước** | Mục 0.1, 0.6, 0.7 của Phần 1. |
 | **Thời lượng gợi ý** | ~1 tuần, lab 13 làm kỹ. |
 
+!!! info "Phiên bản"
+    Đối chiếu với JDK 21, tài liệu Gatling và k6, tháng 12/2026.
+
 ---
 
 ## Trong phần này
@@ -21,6 +24,7 @@ Coordinated omission, thống kê latency, JMH, bộ công cụ, USE method. **�
 - [C3. JMH: tại sao không tự viết benchmark được](#c3-jmh-tại-sao-không-tự-viết-benchmark-được)
 - [C4. Bộ công cụ tầng 0](#c4-bộ-công-cụ-tầng-0)
 - [C5. USE method như checklist](#c5-use-method-như-checklist)
+- [Áp vào hệ thống của bạn](#áp-vào-hệ-thống-của-bạn)
 
 ---
 
@@ -40,9 +44,18 @@ Load generator closed-loop, 100 thread, mỗi thread gửi request rồi chờ r
 
 **Cái đáng lẽ phải đo:** trong thế giới thật, người dùng không chờ. Trong 100ms đó, 10.000 request đã đến. Request đến ở thời điểm `t` sẽ có latency ít nhất `100 - t` ms, cộng thêm thời gian xả hàng đợi sau đó. Phân phối đúng: **10.000 mẫu trải từ 0 đến 100ms+**, chứ không phải 100 mẫu ở 100ms.
 
-**Sai lệch:** thiếu 9.900 mẫu, tất cả đều thuộc phần đuôi. p99 bị đánh giá thấp **10 đến 100 lần**.
+**Sai lệch:** thiếu 9.900 mẫu, tất cả đều thuộc phần đuôi. p99 báo ra thấp hơn sự thật nhiều lần.
 
 > Điều làm coordinated omission nguy hiểm là kết quả sai vẫn **trông hợp lý**. Không có cảnh báo, không có lỗi. Bạn tune JVM để cải thiện một con số vốn đã là hư cấu.
+
+**Đo thật** với 200 request/giây trong 10 giây, service đứng đúng 1 giây ([Lab 6](08-lab-chay-duoc.md#lab-6-cùng-một-sự-cố-hai-con-số-p99)):
+
+| Cách phát tải | Mẫu trên 100 ms | p50 | p99 |
+|---|---|---|---|
+| Chờ xong mới gửi | 1 | 2,9 ms | **4 ms** |
+| Gửi theo lịch | 181 | 4,5 ms | **910 ms** |
+
+Cùng một service, cùng một sự cố.
 
 ### Cách xử lý
 
@@ -52,7 +65,7 @@ Load generator closed-loop, 100 thread, mỗi thread gửi request rồi chờ r
 | **`wrk2`** | Không | Gil Tene viết chính để sửa CO. Constant throughput + HdrHistogram |
 | JMeter mặc định | **Có** | Thread group là closed-loop thuần |
 | JMeter + Throughput Shaping + đủ thread | Giảm | Vẫn có thể CO nếu thread cạn |
-| **Gatling** với `constantUsersPerSec` / `rampUsersPerSec` | Không | Open model. `atOnceUsers`/`constantConcurrentUsers` thì có |
+| **Gatling** với `constantUsersPerSec` / `rampUsersPerSec` | Không | Open model (`injectOpen`). Closed model (`injectClosed`, `constantConcurrentUsers`) thì có |
 | **k6** với `constant-arrival-rate` executor | Không | `constant-vus` thì có |
 | **Vegeta** | Không | Open-loop theo thiết kế |
 
@@ -99,12 +112,14 @@ Hệ quả thiết kế trực tiếp:
 Bất kỳ phép đo nào không có warmup đều đang đo compiler chứ không đo code:
 
 ```
-Iteration 1-1000:      Interpreter (~20-100× chậm hơn)
+Lúc đầu:               Interpreter (~20-100× chậm hơn)
                        + class loading + verification
-~1500 invocation:      C1 compile (tier 3, có profiling counter)
-~10000 invocation:     C2 compile (tier 4)
+~200 invocation:       C1 compile (tier 3, có profiling counter)
+~5000 invocation:      C2 compile (tier 4)
 Sau đó:                Có thể deopt và compile lại nếu assumption bị phá
 ```
+
+(Ngưỡng mặc định của JDK 21, chưa tính vòng lặp; xem `Tier3*`, `Tier4*` trong `-XX:+PrintFlagsFinal`.)
 
 Với C2, còn cần đủ số vòng để **profile hội tụ**: type profile ở call site, branch probability, null-ness. Một benchmark chạy 1000 vòng với dữ liệu đồng nhất sẽ khiến C2 sinh code monomorphic tối ưu mà production (đa hình) không bao giờ đạt được.
 
@@ -212,6 +227,33 @@ Với mỗi tài nguyên, kiểm tra ba thứ theo đúng thứ tự:
 Áp dụng cho JVM: **`queue depth` của thread pool quan trọng hơn `active thread count`.** Rất nhiều dashboard Java chỉ có cái sau.
 
 ---
+
+## Áp vào hệ thống của bạn
+
+Trong 15 phút, trả lời được sáu câu này là biết số liệu của mình có tin được không:
+
+1. Kịch bản load test hiện tại là open hay closed? Tìm `constant-vus`, `constantConcurrentUsers`, Thread Group của JMeter, `wrk` không có `-R`.
+2. Dashboard có chỗ nào lấy `avg()` của một percentile không? Tìm `avg(` đứng trước `quantile=` trong PromQL.
+3. p99 đang đo ở đâu: trong handler, ở load balancer, hay ở client? Chênh lệch giữa chúng chính là thời gian xếp hàng.
+4. CPU trong container được vẽ mỗi bao nhiêu giây? Đỉnh 10 ms không hiện trên đồ thị một phút.
+5. Có vẽ `nr_throttled`, độ dài hàng đợi của pool, và thời gian chờ lấy connection không?
+6. Load test có chạy tới điểm gãy không, hay chỉ tới mức mong đợi?
+
+**Đo sai trông như thế nào ở production:** cả hai case ở [Phần 3](03-he-dieu-hanh.md#case-production) đều bắt đầu bằng một đồ thị CPU trung bình trông bình thường. Case GitHub ở [Phần 5](05-networking.md#case-production) là mẫu mực về cách loại trừ từng lớp thay vì đoán.
+
+Tôi chưa tìm được bài công khai nào kể một sự cố có nguyên nhân trực tiếp là coordinated omission, nên phần đó dựa vào lab.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Dean, Barroso, [The Tail at Scale](https://research.google/pubs/the-tail-at-scale/) (CACM, 2013)
+- Gil Tene, [wrk2](https://github.com/giltene/wrk2) và [HdrHistogram](https://github.com/HdrHistogram/HdrHistogram)
+- Gatling, [Injection](https://docs.gatling.io/concepts/injection/); k6, [Open and closed models](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/)
+- OpenJDK, [JMH](https://github.com/openjdk/jmh)
+- Brendan Gregg, [The USE Method](https://www.brendangregg.com/usemethod.html) và [Linux Performance](https://www.brendangregg.com/linuxperf.html)
 
 ---
 

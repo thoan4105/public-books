@@ -1,6 +1,16 @@
 # Phần cứng, OS, I/O, mạng: ghi chú nghiên cứu
 
-**Hiện trạng `docs/base-os`** (8 file): 0 link nguồn. Đã có EEVDF, virtual thread, HTTP/3. Chưa có fsyncgate, cpuset, `cpu.max.burst`, JEP 491; io_uring mới nhắc ở 1 file.
+**Hiện trạng `docs/base-os`** (9 file, cập nhật 2026-12-29): đợt 4 đã viết xong. Case fsync có nhà chính ở `database-internals/00-01`, Base OS chỉ dẫn link.
+
+**Đã kiểm chứng khi viết (mã nguồn/tài liệu chính thức):**
+
+- SYN queue so với `sk_max_ack_backlog` như accept queue; `tcp_max_syn_backlog` chỉ xét khi `tcp_syncookies=0`.
+- JDK 21 lấy số CPU = quota/period làm tròn lên; không đọc `cpu.shares`. 1 CPU thì mặc định Serial GC.
+- `Runtime.exec()` trên Linux: JDK 11 mặc định `VFORK`, từ 13 `POSIX_SPAWN`; không phải `fork`.
+- Kafka dùng `sendfile` ở chiều gửi cho consumer, không phải producer.
+- HttpClient 5 và OpenFeign: `connection-request-timeout` mặc định 3 phút. OpenFeign `max-connections-per-route` mặc định 50.
+- `HttpRequest.timeout` trên JDK 21 không tính body (đã đo).
+- Hoán vị sinh bằng `java.util.Random` cho độ trễ bộ nhớ sai (30 ns thay vì 105 ns); dùng `SplittableRandom`.
 
 ## Case
 
@@ -13,7 +23,7 @@
 - ✅ **Cloudflare, một latency spike** `[os-cf-spike]` https://blog.cloudflare.com/the-story-of-one-latency-spike/
     - `tcp_collapse` tới 21ms với `tcp_rmem` tối đa 32MiB. Thử 2MiB còn tối đa 3ms; chọn 4MiB để giữ throughput.
 - ✅ **Cloudflare, SYN** `[os-cf-syn]` https://blog.cloudflare.com/syn-packet-handling-in-the-wild/
-    - Hai queue lấy giới hạn từ `backlog` của `listen()`. Bài nói `tcp_max_syn_backlog` **không còn** quyết định SYN queue. **Mâu thuẫn với tài liệu hiện có**: `docs/base-os/01-thuat-ngu.md:727` và `05-networking.md:82,116` ghi giới hạn là `tcp_max_syn_backlog`. Kiểm tra bằng tài liệu kernel rồi sửa.
+    - Hai queue lấy giới hạn từ `backlog` của `listen()`. Bài nói `tcp_max_syn_backlog` **không còn** quyết định SYN queue. Đã đối chiếu mã nguồn kernel và sửa `01`, `05`.
 - ✅ **LWN, PostgreSQL và fsync (2018)** `[os-fsync]` https://lwn.net/Articles/752063/
     - Checkpointer mở lại file rồi mới `fsync`, nên lỗi xảy ra trước lúc mở có thể không được báo và `fsync` vẫn thành công.
 - ⚠️ **Netflix, virtual thread** https://netflixtechblog.com/java-21-virtual-threads-dude-wheres-my-lock-3052540e231d

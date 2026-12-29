@@ -1,4 +1,4 @@
-> **Tầng 0 — Nền tảng trước JVM** · Phần 2/7
+> **Tầng 0 — Nền tảng trước JVM** · Phần 2/8
 > [⌂ Mục lục](README.md) · [← Phần 1 — Thuật ngữ](01-thuat-ngu.md) · [Phần 3 — Hệ điều hành →](03-he-dieu-hanh.md)
 
 ---
@@ -12,6 +12,10 @@ Cache, coherence, store buffer, memory ordering. Đây là tầng giải thích 
 | **Cần nắm trước** | Mục 0.1, 0.2, 0.3 của Phần 1. |
 | **Thời lượng gợi ý** | ~1 tuần kèm lab 1-8. |
 
+!!! info "Phiên bản"
+    Đối chiếu với JDK 21 trên x86-64, tháng 12/2026. Các con số ns và chu kỳ là bậc độ lớn, khác nhau theo đời CPU.
+    Chỗ nào ghi "đo được" là chạy thật trên Intel Core i5-13400F bằng [Lab 4](08-lab-chay-duoc.md#lab-4-ba-thí-nghiệm-về-cache).
+
 ---
 
 ## Trong phần này
@@ -22,6 +26,7 @@ Cache, coherence, store buffer, memory ordering. Đây là tầng giải thích 
 - [A4. Store buffer, invalidate queue, và nguồn gốc của reordering](#a4-store-buffer-invalidate-queue-và-nguồn-gốc-của-reordering)
 - [A5. False sharing: cơ chế, phát hiện, và khi nào đừng bận tâm](#a5-false-sharing-cơ-chế-phát-hiện-và-khi-nào-đừng-bận-tâm)
 - [A6. Bảng chi phí tham chiếu](#a6-bảng-chi-phí-tham-chiếu)
+- [Kiểm chứng và case](#kiểm-chứng-và-case)
 
 ---
 
@@ -29,7 +34,7 @@ Cache, coherence, store buffer, memory ordering. Đây là tầng giải thích 
 
 ### Vấn đề gốc
 
-Từ 1990 đến nay, tốc độ CPU tăng khoảng ba bậc độ lớn. Latency của DRAM giảm chưa tới một bậc: vẫn khoảng 60-100ns. Đây là **memory wall**. Toàn bộ kiến trúc cache tồn tại để che giấu khoảng cách này.
+Tốc độ tính của CPU đã tăng nhanh hơn hẳn mức giảm độ trễ của DRAM, vốn vẫn ở khoảng 60-100ns. Đây là **memory wall**. Toàn bộ kiến trúc cache tồn tại để che giấu khoảng cách này.
 
 Hệ quả: một CPU 3GHz đợi 80ns tức là bỏ phí **~240 chu kỳ**. Với IPC 4, đó là gần 1000 instruction slot bị lãng phí cho một lần chạm RAM.
 
@@ -51,6 +56,16 @@ Với 12 miss song song, chi phí *khấu hao* mỗi miss chỉ còn ~6.7ns, kh�
 
 Nhưng điều kiện là các miss phải **độc lập**. Nếu địa chỉ của lần truy cập sau phụ thuộc vào giá trị của lần truy cập trước (pointer chasing), MLP = 1 và bạn trả đủ 80ns mỗi lần.
 
+Đo được trên mảng `int` 128 MB:
+
+| Cách đọc | ns mỗi lần đọc |
+|---|---|
+| Tuần tự | 0,4 |
+| Ngẫu nhiên, các địa chỉ độc lập | 22 |
+| Ngẫu nhiên, địa chỉ sau phụ thuộc giá trị trước | **105–109** |
+
+Hai dòng cuối chạm bộ nhớ ngẫu nhiên như nhau. Khác biệt gần 5 lần hoàn toàn do CPU có chạy chồng các lần chờ được hay không.
+
 Đây chính là lý do thật đằng sau `long[]` vs `List<Long>`:
 
 | | `long[]` | `ArrayList<Long>` |
@@ -59,7 +74,7 @@ Nhưng điều kiện là các miss phải **độc lập**. Nếu địa chỉ 
 | MLP | ~12 (và prefetch làm miss biến mất hẳn) | ~1-2 trên nhánh dereference |
 | Chi phí/phần tử | ~0.3ns | ~30-80ns nếu heap phân mảnh |
 
-Chênh lệch **không** phải 2.5× như tỉ lệ bộ nhớ gợi ý. Nó là **hai bậc độ lớn**, và toàn bộ nằm ở chỗ dependent load phá vỡ MLP.
+Chênh lệch **không** phải 2.5× như tỉ lệ bộ nhớ gợi ý. Khi heap phân mảnh, nó có thể tới **hai bậc độ lớn**, và phần lớn đến từ các lần đọc mà CPU không đoán trước được.
 
 > **Hệ quả thiết kế:** cấu trúc dữ liệu tốt là cấu trúc cho phép CPU đoán trước địa chỉ tiếp theo. Đây là lý do sâu xa của data-oriented design, của columnar storage, và của việc `ArrayList` gần như luôn thắng `LinkedList` kể cả ở thao tác mà Big-O nói ngược lại.
 
@@ -74,7 +89,7 @@ LinkedList.add() tại node đã biết   →  O(1)
 ArrayList.add(index, e)             →  O(n)   (phải dịch phần đuôi)
 ```
 
-Nhưng đó là mô hình chi phí giả định **mọi truy cập bộ nhớ đều tốn như nhau**. Giả định đó sai từ khoảng năm 1995. Thực tế hai đường đi hoàn toàn khác nhau:
+Nhưng đó là mô hình chi phí giả định **mọi truy cập bộ nhớ đều tốn như nhau**. Giả định đó không đúng với CPU có cache. Thực tế hai đường đi hoàn toàn khác nhau:
 
 ```
 LinkedList                          ArrayList
@@ -184,7 +199,18 @@ Cache không phải fully associative. L1D điển hình: 32KB, 8-way, 64B line 
 
 Set index lấy từ bit 6-11 của địa chỉ. Nghĩa là hai địa chỉ cách nhau **bội số của 4096** rơi vào cùng một set. Chỉ cần 9 địa chỉ như vậy đang active là bạn thrash một cache 8-way, dù cache còn trống 99%.
 
-**Ví dụ Java thực tế:** duyệt cột của mảng hai chiều `double[512][512]`. Mỗi hàng 4096 byte. `a[0][j]`, `a[1][j]`, `a[2][j]`... đều cùng set. Duyệt theo cột chậm hơn theo hàng không chỉ vì mất spatial locality mà còn vì conflict miss. Đổi thành `double[512][513]` (padding một phần tử) làm stride thành 4104, phá được pattern, và thường nhanh lên đáng kể.
+**Ví dụ Java thực tế:** duyệt theo cột một ma trận lưu trong **mảng phẳng** `double[rows * cols]`. Với 512 cột, hai hàng liền nhau cách đúng 4096 byte nên cả cột rơi vào một set. Thêm 8 cột đệm là hết:
+
+| Số cột | Bước nhảy | Đo được |
+|---|---|---|
+| 512 | 4096 byte | 1,1–1,3 ns/phần tử |
+| **520** | 4160 byte | 0,94 ns/phần tử |
+| 1024 | 8192 byte | **2,7–2,9 ns/phần tử** |
+| **1032** | 8256 byte | 0,94 ns/phần tử |
+
+Nhiều dữ liệu hơn mà nhanh hơn, tới 3 lần.
+
+> **Chú ý với `double[512][512]`:** mỗi hàng trong Java là một object riêng có header 16 byte, nên hai hàng liền nhau cách 4112 byte chứ không phải 4096. Ví dụ hay gặp trong sách C không áp dụng thẳng cho mảng hai chiều của Java.
 
 Đây là loại tối ưu ít khi cần trong service CRUD nhưng quyết định trong code numeric/matrix/DSP.
 
@@ -232,7 +258,7 @@ Thao tác đắt nhất là **RFO (Read For Ownership)**: muốn ghi vào line �
 | DRAM local | ~200 | ~70 |
 | DRAM remote (NUMA) | ~300 | ~110 |
 
-Con số đáng nhớ nhất là **HITM**. Đọc một biến mà core khác vừa ghi đắt hơn đọc từ RAM trên nhiều hệ thống. Đây là lý do một counter `AtomicLong` được 32 thread cập nhật có thể chậm hơn 100 lần so với 1 thread, dù thuật toán không đổi.
+Con số đáng nhớ nhất là **HITM**. Đọc một biến mà core khác vừa ghi đắt gấp 2-3 lần đọc một line sạch trong L3; nếu core đó ở socket khác thì ngang hoặc hơn đọc từ RAM. Đây là lý do một counter `AtomicLong` được 32 thread cập nhật có thể chậm hơn 100 lần so với 1 thread, dù thuật toán không đổi.
 
 ### Tách bạch coherence và ordering
 
@@ -305,7 +331,7 @@ HotSpot dùng `lock addl` trên stack thay vì `mfence` vì trên nhiều microa
 2. **Profile hiệu năng của cấu trúc read-heavy xấu đi tương đối.** `CopyOnWriteArrayList`, `volatile` config field đọc trong hot path, double-checked locking: trên x86 phần đọc miễn phí, trên ARM không. Benchmark chạy trên x86 không chuyển kết luận sang ARM được.
 3. **Ngược lại, code write-heavy có thể tốt lên** vì `stlr` rẻ hơn full fence.
 
-> **Cảnh báo quan trọng hơn cả phần cứng:** JIT reorder mạnh hơn phần cứng x86 rất nhiều. Vòng lặp `while (!stopped) {}` với `stopped` không volatile sẽ bị C2 hoist ra ngoài loop **100% trường hợp trên cả x86 lẫn ARM**. "Chạy được trên x86" là ảo tưởng kép: vừa may mắn về phần cứng, vừa may mắn về việc JIT chưa compile tới.
+> **Cảnh báo quan trọng hơn cả phần cứng:** JIT reorder mạnh hơn phần cứng x86 rất nhiều. Vòng lặp `while (!stopped) {}` với `stopped` không volatile được phép bị C2 đưa phép đọc ra ngoài vòng lặp, và thực tế thường là vậy, **trên cả x86 lẫn ARM**. "Chạy được trên x86" là ảo tưởng kép: vừa may mắn về phần cứng, vừa may mắn về việc JIT chưa compile tới.
 
 ---
 
@@ -313,7 +339,7 @@ HotSpot dùng `lock addl` trên stack thay vì `mfence` vì trên nhiều microa
 
 ### Cơ chế
 
-Hai biến độc lập rơi vào cùng cache line. Hai core mỗi core ghi một biến. Về logic không có chia sẻ. Về phần cứng, line ping-pong giữa hai core, mỗi lần ghi là một RFO ~40-130ns. Throughput sụp 5-20 lần.
+Hai biến độc lập rơi vào cùng cache line. Hai core mỗi core ghi một biến. Về logic không có chia sẻ. Về phần cứng, line ping-pong giữa hai core, mỗi lần ghi là một RFO ~40-130ns. Đo được với hai thread: hai biến cách nhau 8 byte mất 150–256 ms, cách nhau từ 64 byte trở lên phần lớn chỉ 16–33 ms.
 
 ### Điều kiện xảy ra, và điều kiện KHÔNG xảy ra
 
@@ -328,7 +354,7 @@ Hai biến độc lập rơi vào cùng cache line. Hai core mỗi core ghi mộ
 
 ### Trong Java
 
-Object layout: header 12B (mark word 8B + klass 4B với compressed oops), align 8B. Nghĩa là hai field `long` đầu tiên của một object gần như chắc chắn cùng cache line.
+Object layout trên JDK 21: header 12B (mark word 8B + klass 4B), align 8B. Từ JDK 25 có tùy chọn header gọn 8B ([JEP 519](https://openjdk.org/jeps/519)), không bật mặc định. Nghĩa là hai field `long` đầu tiên của một object gần như chắc chắn cùng cache line.
 
 ```java
 // Sai: hai counter cùng line
@@ -403,6 +429,31 @@ Hai điểm rút ra:
 - Bảng này là công cụ ước lượng **trước khi đo**. Nếu bạn nghi một hot path chạy 500ns nhưng nó chỉ có 20 instruction và 1 cache miss, con số không khớp và bạn đang nhìn sai chỗ.
 
 ---
+
+## Kiểm chứng và case
+
+Bài này chưa có case production riêng. Trong các nguồn đã khảo sát tôi không tìm được bài kể lại sự cố đủ chi tiết về false sharing hay cache trong hệ thống Java, nên thay bằng số đo tự chạy được ở [Lab 4](08-lab-chay-duoc.md#lab-4-ba-thí-nghiệm-về-cache) và một ví dụ có sẵn trong JDK: `LongAdder` chia biến đếm thành nhiều ô và đệm từng ô bằng `@Contended`.
+
+**Kiểm tra trên hệ thống của bạn**, theo thứ tự từ rẻ tới đắt:
+
+1. Tăng gấp đôi số core mà throughput gần như không tăng: nghi có chia sẻ.
+2. Tìm `AtomicLong` được cập nhật trong hot path bởi mọi request; thử thay bằng `LongAdder`.
+3. `perf stat -e cycles,instructions -p <pid> -- sleep 10`: IPC dưới 1 là dấu hiệu đang chờ bộ nhớ.
+4. `perf c2c` trên máy test có tải tương tự.
+
+Phần lớn service gọi database sẽ dừng ở bước 1: thời gian nằm ở mạng và đĩa, không ở cache.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+- Ulrich Drepper, [What Every Programmer Should Know About Memory](https://people.freebsd.org/~lstewart/articles/cpumemory.pdf) (2007)
+- [JEP 519: Compact Object Headers](https://openjdk.org/jeps/519)
+- JDK 21, [`LongAdder`](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/atomic/LongAdder.html)
+- Linux, [`perf c2c`](https://man7.org/linux/man-pages/man1/perf-c2c.1.html)
+- [perf-ninja](https://github.com/dendibakh/perf-ninja), bộ bài tập tối ưu CPU có đáp án (C++)
 
 ---
 

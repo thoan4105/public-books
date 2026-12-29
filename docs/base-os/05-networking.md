@@ -1,4 +1,4 @@
-> **Tầng 0 — Nền tảng trước JVM** · Phần 5/7
+> **Tầng 0 — Nền tảng trước JVM** · Phần 5/8
 > [⌂ Mục lục](README.md) · [← Phần 4 — I/O và storage](04-io.md) · [Phần 6 — Phương pháp đo →](06-phuong-phap-do.md)
 
 ---
@@ -12,6 +12,10 @@ Từ `send()` tới NIC, rồi từ TCP lên HTTP. Đây là tầng giải thíc
 | **Cần nắm trước** | Mục 0.4, 0.5, 0.9 của Phần 1. Mục D1-D2 của Phần 4 (mô hình buffer giống hệt). |
 | **Thời lượng gợi ý** | ~1 tuần kèm lab 31-38. |
 
+!!! info "Phiên bản"
+    Đối chiếu với kernel Linux nhánh chính, JDK 21, Apache HttpClient 5 và Spring Cloud OpenFeign, tháng 12/2026.
+    Bảng độ trễ là bậc độ lớn để ước lượng; RTT thật hãy đo giữa hai máy của bạn.
+
 ---
 
 ## Trong phần này
@@ -24,6 +28,7 @@ Từ `send()` tới NIC, rồi từ TCP lên HTTP. Đây là tầng giải thíc
 - [E6. Connection pool thực chất giới hạn cái gì](#e6-connection-pool-thực-chất-giới-hạn-cái-gì)
 - [E7. Ma trận timeout](#e7-ma-trận-timeout)
 - [E8. Công cụ](#e8-công-cụ)
+- [Case production](#case-production)
 
 ---
 
@@ -78,19 +83,21 @@ Khác biệt then chốt so với disk I/O: **mạng có một bên thứ hai c�
 ```
 Client SYN
    ↓
-┌─────────────────┐   SYN queue (incomplete)
-│  chưa bắt tay   │   giới hạn: net.ipv4.tcp_max_syn_backlog
-│  xong           │   tràn → SYN bị DROP (hoặc gửi SYN cookie)
-└─────────────────┘
-   ↓ bắt tay 3 bước xong
-┌─────────────────┐   Accept queue (completed)
-│  đã ESTABLISHED │   giới hạn: min(listen(backlog), net.core.somaxconn)
-│  chờ app gọi    │   tràn → theo tcp_abort_on_overflow:
-│  accept()       │     = 0 (mặc định): DROP im lặng, client retry SYN
-└─────────────────┘     = 1: gửi RST, client thấy "connection reset"
-   ↓ app gọi accept()
+┌─────────────────┐   SYN queue (đang bắt tay dở)
+│  SYN-RECV       │   giới hạn: min(listen(backlog), net.core.somaxconn)
+│                 │   tràn, tcp_syncookies=1 (mặc định): trả lời bằng SYN cookie,
+└─────────────────┘                            không tốn chỗ trong queue
+   ↓ ACK cuối tới                tcp_syncookies=0: SYN bị DROP
+┌─────────────────┐   Accept queue (đã bắt tay xong)
+│  ESTABLISHED    │   giới hạn: min(listen(backlog), net.core.somaxconn)
+│  chờ app gọi    │   tràn → SYN mới bị DROP, và ACK cuối thì theo
+│  accept()       │   tcp_abort_on_overflow:
+└─────────────────┘     = 0 (mặc định): bỏ qua im lặng, chờ gửi lại
+   ↓ app gọi accept()   = 1: gửi RST, client thấy "connection reset"
 Socket sẵn sàng đọc/ghi
 ```
+
+Nhiều tài liệu, kể cả bản trước của bài này, ghi SYN queue bị giới hạn bởi `tcp_max_syn_backlog`. Điều đó đúng với kernel trước 4.3. Trong mã nguồn hiện nay, cả hai queue so với cùng một số là backlog của socket; `tcp_max_syn_backlog` chỉ còn được xét khi **tắt** SYN cookie, để dành phần tư cuối cho các client đã biết.
 
 **Vì sao đây là bẫy:** khi accept queue tràn với `tcp_abort_on_overflow=0`, kernel **im lặng vứt gói ACK cuối**. Client tưởng kết nối đã mở (nó đã nhận SYN-ACK), gửi request, không ai trả lời, rồi timeout. Phía server: không có log, không có exception, application code chưa từng nhìn thấy kết nối đó. Bạn sẽ đi tìm nguyên nhân trong application vô ích.
 
@@ -107,13 +114,14 @@ nstat -az | grep -E 'TcpExtListenOverflows|TcpExtListenDrops'
 netstat -s | grep -E 'listen queue|SYNs to LISTEN'
 ```
 
-Ba tham số phải khớp nhau, và **giá trị nhỏ nhất thắng**:
+Hai tham số phải khớp nhau, và **giá trị nhỏ hơn thắng**:
 
 | Tầng | Tham số | Mặc định |
 |---|---|---|
 | Kernel | `net.core.somaxconn` | 4096 (kernel ≥ 5.4), trước đó 128 |
-| Ứng dụng | tham số `backlog` của `listen()` | Tomcat `acceptCount=100`, Netty `SO_BACKLOG` 128-200 |
-| Kernel | `net.ipv4.tcp_max_syn_backlog` | 128-1024 tuỳ RAM |
+| Ứng dụng | tham số `backlog` của `listen()` | Tomcat `acceptCount=100`. Netty đọc `somaxconn` của máy; không đọc được mới dùng 128 (Windows 200) |
+
+Tomcat để mặc định thì accept queue là **100**, dù kernel cho phép 4096.
 
 > **Chính kiến:** accept queue lớn **không** phải là giải pháp cho việc app xử lý chậm. Nó chỉ đổi "từ chối nhanh" thành "chờ lâu rồi timeout" — tức là biến một tín hiệu rõ ràng thành một tín hiệu mờ. Queue nên đủ để hấp thụ burst ngắn (vài trăm), không nên đủ để giấu vấn đề capacity. Đây đúng là lập luận về bounded queue của thread pool ở [B4](03-he-dieu-hanh.md#b4-process-thread-cpu-core-và-scheduler).
 
@@ -135,7 +143,7 @@ sysctl net.ipv4.ip_local_port_range
 |---|---|
 | **Dùng connection pool / keep-alive** | **Đúng nhất.** Không mở kết nối mới thì không có TIME_WAIT |
 | Mở rộng `ip_local_port_range` | Hợp lý, nới lên `1024 65535` |
-| `net.ipv4.tcp_tw_reuse=1` | Chấp nhận được **cho phía client (outbound)**, dựa trên TCP timestamp. Không giúp cho inbound |
+| `net.ipv4.tcp_tw_reuse=1` | Chỉ có tác dụng **cho phía client (outbound)**. Mặc định là `2`: chỉ áp dụng cho loopback. Tài liệu kernel khuyên không đổi nếu không có người hiểu rõ tư vấn |
 | `tcp_tw_recycle` | **Đã bị xoá khỏi kernel 4.12.** Nó phá vỡ kết nối từ client sau NAT. Nếu thấy nó trong tài liệu nào thì tài liệu đó đã cũ |
 | `SO_LINGER 0` để tránh TIME_WAIT | **Đừng.** Nó gửi RST, có thể mất dữ liệu đang trên đường |
 
@@ -147,23 +155,24 @@ sysctl net.ipv4.ip_local_port_range
 
 Socket ở `CLOSE_WAIT` **không có timeout** — nó tồn tại mãi cho tới khi tiến trình gọi `close()` hoặc chết.
 
-> **Quy tắc chẩn đoán:** nhiều `CLOSE_WAIT` = code không đóng resource. Trong Java thường là thiếu try-with-resources, hoặc response body của HTTP client không được consume/close (đặc biệt Apache HttpClient: không đọc hết entity thì kết nối không trả về pool và không được đóng). Đây là một trong số ít chỉ số mạng **chỉ thẳng vào application code**, không cần điều tra thêm.
+> **Quy tắc chẩn đoán:** nhiều `CLOSE_WAIT` = code không đóng resource. Kể cả khi code có `close()`, thread đáng lẽ gọi nó có thể đang bị kẹt; xem [virtual thread bị ghim](03-he-dieu-hanh.md#virtual-thread-bị-ghim-vào-carrier). Trong Java thường là thiếu try-with-resources, hoặc response body của HTTP client không được consume/close (đặc biệt Apache HttpClient: không đọc hết entity thì kết nối không trả về pool và không được đóng). Đây là một trong số ít chỉ số mạng **chỉ thẳng vào application code**, không cần điều tra thêm.
 
 ```bash
 ss -tan state close-wait
 ss -tanp state close-wait | head    # kèm tên tiến trình
 ```
+
 ---
 
 ## E3. Socket buffer, flow control, congestion control
 
-### BDP: Little's Law lần thứ tư
+### BDP: Little's Law cho mạng
 
 ```
 Throughput = Window / RTT
 ```
 
-Đây **chính là** Little's Law lần thứ tư trong tài liệu (sau MLP, thread pool, queue depth). "Window" là số byte được phép có mặt trên đường mà chưa được ACK — tức là số việc song song.
+Đây **chính là** Little's Law, giống MLP, thread pool và queue depth ở các phần trước. "Window" là số byte được phép có mặt trên đường mà chưa được ACK — tức là số việc song song.
 
 ```
 RTT 100ms, window 64KB  →  64KB / 0,1s = 640 KB/s ≈ 5 Mbps
@@ -188,6 +197,8 @@ ss -tin                     # xem cwnd, rtt, retrans của TỪNG kết nối đ
 `ss -tin` là công cụ bị đánh giá thấp nhất trong mảng này: nó hiện `rtt`, `cwnd`, `retrans`, `bytes_retrans` cho từng kết nối. Thấy `retrans` khác 0 là biết ngay có mất gói, không cần tcpdump.
 
 > **Lưu ý:** đặt `SO_RCVBUF`/`SO_SNDBUF` bằng tay sẽ **tắt autotuning** của kernel. Trên Linux hiện đại, autotuning thường tốt hơn con số bạn đoán. Chỉ đặt tay khi đã đo và biết rõ BDP.
+>
+> Chiều ngược lại cũng có giá: `tcp_rmem` tối đa quá lớn từng gây đứng hình ở Cloudflare, xem [phần Case](#cloudflare-buffer-nhận-quá-lớn-làm-kernel-đứng-hình).
 
 ### Slow start: vì sao kết nối mới luôn chậm
 
@@ -204,7 +215,7 @@ Một response 100KB trên kết nối mới cần **~4 RTT** chỉ vì slow sta
 
 > **Đây là lý do thứ hai (và thường lớn hơn lý do handshake) khiến connection pool quan trọng.** Kết nối được tái sử dụng không chỉ tiết kiệm handshake — nó còn giữ được `cwnd` đã lớn.
 
-**Cái bẫy ít người biết:** `net.ipv4.tcp_slow_start_after_idle` mặc định **bật**. Một kết nối keep-alive nằm im quá một RTO (~200ms) sẽ bị **reset `cwnd` về initcwnd**. Nghĩa là connection pool của bạn giữ được kết nối nhưng **không giữ được tốc độ** nếu traffic thưa. Với service nội bộ RTT thấp và traffic không đều, tắt nó là hợp lý:
+**Cái bẫy ít người biết:** `net.ipv4.tcp_slow_start_after_idle` mặc định **bật**. Một kết nối keep-alive nằm im quá một RTO (~200ms) sẽ bị **thu nhỏ `cwnd`** dần về initcwnd. Nghĩa là connection pool của bạn giữ được kết nối nhưng **không giữ được tốc độ** nếu traffic thưa. Với service nội bộ RTT thấp và traffic không đều, tắt nó là hợp lý:
 
 ```bash
 sysctl -w net.ipv4.tcp_slow_start_after_idle=0
@@ -310,8 +321,9 @@ Mỗi pod có network namespace riêng, nối qua `veth` pair. Gói phải đi q
 ```bash
 sysctl net.netfilter.nf_conntrack_max
 cat /proc/sys/net/netfilter/nf_conntrack_count
-dmesg | grep -i 'conntrack table full'     # tín hiệu rõ ràng nhất
+dmesg | grep -i 'nf_conntrack: table full'   # tín hiệu rõ ràng nhất
 ```
+
 ---
 
 ## E5. Từ TCP lên HTTP và TLS
@@ -325,7 +337,7 @@ dmesg | grep -i 'conntrack table full'     # tín hiệu rõ ràng nhất
 | Head-of-line blocking | **Ở tầng HTTP** — request chậm chặn cả hàng | Hết ở tầng HTTP, **còn ở tầng TCP** | Hết cả hai |
 | Header | Text, lặp lại mỗi request | HPACK nén | QPACK nén |
 | Handshake | TCP + TLS | TCP + TLS (ALPN) | **QUIC gộp, 1 RTT hoặc 0-RTT** |
-| Pool cần bao nhiêu kết nối | **Nhiều** (bằng số request song song) | **Ít** (2-8 là đủ) | Ít |
+| Pool cần bao nhiêu kết nối | **Nhiều** (bằng số request song song) | **Ít** (số request song song chia cho số stream mỗi kết nối) | Ít |
 
 **Điểm quan trọng nhất cho việc cấu hình:** HTTP/2 vẫn bị **TCP-level head-of-line blocking** — một gói mất thì *mọi* stream trên kết nối đó dừng chờ retransmit, vì TCP đảm bảo thứ tự cho toàn bộ byte stream. Trên mạng có mất gói, HTTP/2 với một kết nối có thể **tệ hơn** HTTP/1.1 với 6 kết nối. HTTP/3 sinh ra chính để giải quyết điều này bằng cách cho mỗi stream một dòng riêng trên QUIC.
 
@@ -343,13 +355,13 @@ dmesg | grep -i 'conntrack table full'     # tín hiệu rõ ràng nhất
 
 Chi phí CPU: handshake tốn bất đối xứng (RSA/ECDHE, ~1ms CPU), còn mã hoá đối xứng sau đó gần như miễn phí trên CPU có AES-NI. Nghĩa là **chi phí TLS gần như toàn bộ nằm ở handshake** — lại thêm một lý do nữa để tái sử dụng kết nối.
 
-Trong Java: session resumption hoạt động qua `SSLSessionContext`, và HTTP client phải tái dùng cùng `SSLContext` thì mới có cache. Tạo `SSLContext` mới cho mỗi request là lỗi tôi thấy khá thường xuyên.
+Trong Java: session resumption hoạt động qua `SSLSessionContext`, và HTTP client phải tái dùng cùng `SSLContext` thì mới có cache. Tạo `SSLContext` mới cho mỗi request là mất luôn cache này.
 
 ---
 
 ## E6. Connection pool thực chất giới hạn cái gì
 
-Đây là mục trả lời câu hỏi trong đề bài. Chuỗi đầy đủ:
+Chuỗi đầy đủ từ code của bạn tới server phía kia:
 
 ```
 Business thread                    ← giới hạn: thread pool size
@@ -371,7 +383,7 @@ SERVER phía kia                    ← GIỚI HẠN THẬT thường nằm ở 
 
 Nó là một **bulkhead** — cơ chế cách ly sự cố, cùng họ với bounded queue của thread pool. Nếu downstream chậm, pool cạn, và các thread tiếp theo bị **từ chối nhanh** thay vì cùng nhau chờ. Không có pool (hoặc pool vô hạn), một downstream chậm sẽ hút cạn toàn bộ thread của bạn và biến sự cố của họ thành sự cố của bạn.
 
-### Kích thước pool: Little's Law lần thứ năm
+### Kích thước pool: vẫn là Little's Law
 
 ```
 Số connection cần = Throughput mục tiêu × Latency trung bình
@@ -381,38 +393,45 @@ Số connection cần = Throughput mục tiêu × Latency trung bình
 
 Đúng công thức đã dùng cho thread pool ở [B4](03-he-dieu-hanh.md#b4-process-thread-cpu-core-và-scheduler). Với HTTP/1.1, số connection cần ≈ số request đồng thời. Với HTTP/2, chia thêm cho số stream mỗi kết nối.
 
-`max-connections: 200` cho một downstream có p99 40ms nghĩa là bạn đang cho phép đặt tới 5.000 req/s lên nó. **Câu hỏi phải hỏi: nó chịu được bao nhiêu?** Pool size của bạn nên xuất phát từ capacity của họ, không phải từ con số tròn.
+`max-connections: 200` cho một downstream trả lời trung bình 40ms nghĩa là bạn đang cho phép đặt tới 5.000 req/s lên nó. **Câu hỏi phải hỏi: nó chịu được bao nhiêu?** Pool size của bạn nên xuất phát từ capacity của họ, không phải từ con số tròn.
 
-### Phân tích cấu hình Feign trong đề bài
+### Phân tích một cấu hình Feign thường gặp
 
 ```yaml
-connection-timeout: 5000
-read-timeout: 10000
-max-connections: 200
+spring:
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            connectTimeout: 5000
+            readTimeout: 10000
+      httpclient:
+        max-connections: 200          # đây cũng là mặc định
 ```
 
 | Tham số | Thực sự đo cái gì | Đánh giá |
 |---|---|---|
-| `connection-timeout: 5000` | Thời gian bắt tay TCP (+TLS tuỳ client). **Không** gồm DNS ở nhiều client | **Quá dài.** Trong cùng AZ, handshake là ~1ms. 5 giây nghĩa là bạn chờ 5 giây để phát hiện một host chết. Nên đặt 200-500ms cho service nội bộ |
-| `read-timeout: 10000` | **Khoảng cách tối đa GIỮA HAI LẦN có byte về** (`SO_TIMEOUT`), **không phải tổng thời gian request** | **Hiểu sai phổ biến nhất.** Một server nhả 1 byte mỗi 9 giây sẽ **không bao giờ** timeout. Cần thêm một deadline tổng |
-| `max-connections: 200` | Tổng số kết nối trong pool | Phải kèm `max-connections-per-route`. Nếu không, một downstream chậm chiếm hết 200 và bỏ đói mọi downstream khác |
-| **(thiếu)** `connection-request-timeout` | **Thời gian chờ để LẤY ĐƯỢC connection từ pool** | **Đây là tham số quan trọng nhất và hay bị bỏ quên nhất.** Mặc định ở nhiều client là vô hạn. Khi pool cạn, thread chờ mãi — và đó chính là con đường tới cascading failure |
+| `connectTimeout: 5000` | Thời gian bắt tay TCP (+TLS tuỳ client). **Không** gồm DNS ở nhiều client | **Quá dài.** Trong cùng AZ, handshake là ~1ms. 5 giây nghĩa là bạn chờ 5 giây để phát hiện một host chết. Nên đặt 200-500ms cho service nội bộ |
+| `readTimeout: 10000` | **Khoảng cách tối đa GIỮA HAI LẦN có byte về** (`SO_TIMEOUT`), **không phải tổng thời gian request** | **Hiểu sai phổ biến nhất.** Một server nhả 1 byte mỗi 9 giây sẽ **không bao giờ** timeout. Cần thêm một deadline tổng. Đo thử ở [Lab 5](08-lab-chay-duoc.md#lab-5-read-timeout-không-phải-deadline) |
+| `max-connections: 200` | Tổng số kết nối trong pool | Phải xem cùng `max-connections-per-route`, mặc định **50**. Con số 50 này mới là trần cho mỗi downstream; nó cũng ngăn một downstream chậm chiếm hết 200 |
+| **(thiếu)** `httpclient.hc5.connection-request-timeout` | **Thời gian chờ để LẤY ĐƯỢC connection từ pool** | **Đây là tham số quan trọng nhất và hay bị bỏ quên nhất.** Mặc định của OpenFeign và Apache HttpClient 5 là **3 phút**, gần như vô hạn so với một request. Khi pool cạn, thread đứng chờ, và đó là đường tới cascading failure |
 | **(thiếu)** deadline tổng | Tổng thời gian cho cả lời gọi | Không có thì không có ràng buộc trên thật sự nào |
 
 **Ba tham số ẩn khác cần kiểm tra:**
 
 - **Idle timeout của client vs keep-alive timeout của server.** Nếu server đóng kết nối sau 5s idle mà client giữ 60s, client sẽ gửi request vào một kết nối đang chết → `NoHttpResponseException` / `Connection reset` ngẫu nhiên, tỉ lệ thấp, rất khó tái hiện. **Quy tắc: idle timeout của client phải NHỎ HƠN keep-alive timeout của server.** Với Apache HttpClient còn có `validateAfterInactivity` để kiểm tra trước khi dùng lại.
 - **Response body không được đóng.** Apache HttpClient: không consume hết entity thì kết nối không trả về pool. Pool cạn dần theo thời gian, biểu hiện giống memory leak nhưng thực ra là connection leak. Kèm theo là `CLOSE_WAIT` tăng.
-- **DNS TTL.** JVM cache DNS. `networkaddress.cache.ttl` mặc định là `-1` (cache vĩnh viễn) khi có SecurityManager, `30` giây khi không. Với downstream đứng sau load balancer đổi IP, cache vĩnh viễn nghĩa là bạn gọi mãi vào IP chết.
+- **DNS TTL.** JVM cache DNS. `networkaddress.cache.ttl` mặc định là **30 giây**. Cache vĩnh viễn (`-1`) chỉ xảy ra khi có Security Manager, thứ không bật được nữa từ JDK 24 ([JEP 486](https://openjdk.org/jeps/486)), hoặc khi ai đó đặt tay trong `java.security`. Với downstream đứng sau load balancer đổi IP, cache vĩnh viễn nghĩa là bạn gọi mãi vào IP chết.
 
 ### Cascading failure: chuỗi sự kiện
 
 ```
 Downstream chậm từ 40ms → 2s
    ↓
-Connection pool (200) cạn trong ~0,1s ở tải 5.000 req/s
+Connection pool (200) cạn trong ~0,04s ở tải 5.000 req/s
    ↓
-connection-request-timeout vô hạn → business thread CHỜ MÃI
+connection-request-timeout 3 phút → business thread ĐỨNG CHỜ
    ↓
 Thread pool (200) cạn
    ↓
@@ -427,7 +446,7 @@ Sập dây chuyền
 
 Bốn chốt chặn, theo thứ tự hiệu quả:
 
-1. **`connection-request-timeout` hữu hạn** (100-500ms). Chốt rẻ nhất và hiệu quả nhất. Nó biến "chờ mãi" thành "fail nhanh".
+1. **`connection-request-timeout` ngắn** (100-500ms). Chốt rẻ nhất và hiệu quả nhất. Nó biến "chờ mãi" thành "fail nhanh".
 2. **Deadline tổng cho mỗi lời gọi**, và **timeout phải giảm dần khi đi sâu vào chuỗi gọi** (timeout budget). Nếu API của bạn có SLA 1s mà bạn cho downstream 10s, timeout của bạn vô nghĩa.
 3. **Circuit breaker** — ngừng gọi hẳn khi tỉ lệ lỗi vượt ngưỡng, cho downstream thời gian hồi phục.
 4. **Retry có kiểm soát**: budget (ví dụ tối đa 10% tổng request), exponential backoff + jitter, và **chỉ retry thao tác idempotent**. Retry không giới hạn là cách biến một sự cố nhỏ thành outage.
@@ -436,20 +455,22 @@ Bốn chốt chặn, theo thứ tự hiệu quả:
 
 ## E7. Ma trận timeout
 
-Mặc định của phần lớn thư viện Java là **vô hạn**. Đây là danh sách cần rà:
+Mặc định của thư viện Java thường là vô hạn hoặc dài tới mức vô dụng. Đây là danh sách cần rà:
 
 | Tầng | Timeout | Mặc định điển hình | Nên đặt (service nội bộ) |
 |---|---|---|---|
 | DNS | resolve timeout + `networkaddress.cache.ttl` | 30s / cache lâu | TTL 30-60s |
-| Pool | **`connection-request-timeout`** | **∞** | 100-500ms |
-| TCP | `connect-timeout` | ∞ hoặc 5s | 200-500ms |
+| Pool | **`connection-request-timeout`** | **3 phút** (HttpClient 5) | 100-500ms |
+| TCP | `connect-timeout` | 3 phút (HttpClient 5); ∞ (`java.net.Socket`, `java.net.http`) | 200-500ms |
 | TLS | handshake timeout | thường gộp vào connect | |
 | Socket | `read-timeout` (`SO_TIMEOUT`) | ∞ | ~p99,9 của downstream |
 | Ứng dụng | **deadline tổng** | **không có** | Từ SLA, giảm dần theo độ sâu |
 | Keep-alive | idle timeout của client | 60s | **< keep-alive của server** |
 | TCP | `SO_KEEPALIVE` + `tcp_keepalive_time` | tắt / 7200s | Bật, 30-60s nếu qua NAT/LB |
 
-> **`SO_KEEPALIVE` đáng chú ý riêng.** Mặc định TCP không phát hiện được bên kia biến mất (mất điện, rớt mạng) — socket ở `ESTABLISHED` vĩnh viễn. Nếu bật keepalive của Linux thì mặc định `tcp_keepalive_time=7200` giây, tức **2 tiếng**. Trong khi NAT/load balancer thường xoá entry sau 5-15 phút. Kết quả: pool giữ đầy kết nối chết. Đặt `tcp_keepalive_time` xuống 60s, hoặc dùng application-level ping (HTTP/2 PING, gRPC keepalive).
+> **`HttpRequest.timeout()` của `java.net.http` trên JDK 21 không phải deadline tổng.** Nó dừng khi nhận xong header; body nhỏ giọt vẫn chạy tiếp. Các JDK mới đã đổi cách cài đặt để tính cả body ([JDK-8208693](https://bugs.openjdk.org/browse/JDK-8208693), tích hợp 12/2025). Trên JDK 21, dùng `sendAsync(...)` kèm `future.get(1, SECONDS)` rồi hủy.
+
+> **`SO_KEEPALIVE` đáng chú ý riêng.** Mặc định TCP không phát hiện được bên kia biến mất (mất điện, rớt mạng) — socket ở `ESTABLISHED` vĩnh viễn. Nếu bật keepalive của Linux thì mặc định `tcp_keepalive_time=7200` giây, tức **2 tiếng**. Trong khi NAT và load balancer thường xoá kết nối im lặng sớm hơn nhiều; tra con số của nhà cung cấp bạn dùng. Kết quả: pool giữ đầy kết nối chết. Đặt `tcp_keepalive_time` xuống 60s, hoặc dùng application-level ping (HTTP/2 PING, gRPC keepalive).
 
 ---
 
@@ -474,6 +495,82 @@ Mặc định của phần lớn thư viện Java là **vô hạn**. Đây là d
 ```
 -XX:StartFlightRecording=settings=profile,+jdk.SocketRead#threshold=10ms
 ```
+
+---
+
+## Case production
+
+### GitHub: gói tin trễ 100 ms vì một lệnh đọc file thống kê
+
+**Bối cảnh.** GitHub chạy phần lớn dịch vụ trên Kubernetes. Một số dịch vụ có độ trễ lẻ tẻ trên 100 ms mà ứng dụng không giải thích được. MySQL ghi nhận truy vấn mất vài mili giây, phía gọi lại thấy hơn 100 ms.
+
+**Triệu chứng.** Chỉ xảy ra khi có một node Kubernetes tham gia, và chỉ trên một số node "xấu".
+
+**Cách truy nguyên.** Đây là phần đáng học nhất: mỗi bước bỏ đi một lớp.
+
+| Bước | Bỏ đi | Kết quả |
+|---|---|---|
+| 1 | HTTP và ứng dụng: chỉ gửi gói SYN bằng `hping3` | Vẫn trễ |
+| 2 | NAT và iptables: gọi thẳng IP trong overlay | Vẫn trễ |
+| 3 | TCP: dùng ICMP | Vẫn trễ |
+| 4 | Overlay: hai máy ping thẳng nhau | Vẫn trễ |
+| 5 | Đổi chiều gửi | Lỗi nằm ở phía **nhận** của node xấu |
+
+Sau đó họ dùng `bcc` xem tiến trình nào đang chạy trên core lúc gói được xử lý. Ngay trước mỗi đợt trễ luôn là `cadvisor`, rồi `ksoftirqd` xử lý dồn.
+
+**Cơ chế.** cAdvisor đọc `memory.stat` của cgroup. Trên kernel 4.9 của họ, lệnh đọc này có lúc mất hơn 100 ms, vì kernel phải duyệt qua rất nhiều cgroup "ma": container đã xóa nhưng phần cache tính cho nó (dentry, inode) chưa được thu hồi. Trong lúc kernel bận trên core đó, gói tin của core đó nằm chờ trong NIC.
+
+**Cách xử lý.** Kernel từ 4.19 đọc `memory.stat` nhanh hơn nên hết lỗi. Trong lúc nâng cấp, họ tự phát hiện node bị trễ rồi rút tải và khởi động lại.
+
+**Áp vào hệ thống của bạn.**
+
+- Trên node nghi ngờ: `time cat /sys/fs/cgroup/memory.stat > /dev/null` (cgroup v1: `/sys/fs/cgroup/memory/memory.stat`). GitHub đo được 153 ms trên node xấu.
+- `ps -eo comm,psr,pcpu | grep ksoftirqd`: một core có `ksoftirqd` bận hơn hẳn các core khác là dấu hiệu.
+- Agent giám sát tốn CPU "nhưng máy còn dư" vẫn đáng xem. Nội bộ GitHub đã có người thấy cAdvisor tốn CPU bất thường mà bỏ qua.
+
+**Giới hạn.** Nguyên nhân cụ thể thuộc về kernel cũ. Kiểu lỗi thì không: bất kỳ syscall nào giữ core lâu đều có thể làm trễ gói tin của tiến trình khác.
+
+### Cloudflare: buffer nhận quá lớn làm kernel đứng hình
+
+**Bối cảnh.** Một khách hàng báo thỉnh thoảng có request mất tới 30 giây. Hệ thống giám sát và NGINX không thấy gì.
+
+**Triệu chứng.** Ping tới router phía trước server thì ổn định. Ping tới chính server có lần mất 1,8 giây. `tcpdump` cho thấy gói đã tới, nhưng kernel hơn 1 giây sau mới trả lời.
+
+**Cơ chế.** Dùng SystemTap, họ lần từ `net_rx_action` (có lần chạy 23 ms) tới hàm `tcp_collapse`, tối đa 21 ms. Buffer nhận tính cả phần dữ liệu quản lý đi kèm mỗi gói. Nhiều gói nhỏ làm phần đó chiếm chỗ, và khi thiếu bộ nhớ kernel phải gộp gói lại, rất giống GC. Buffer càng lớn thì gộp càng lâu; mức tối đa của họ là 32 MiB.
+
+**Cách xử lý.** Hạ mức tối đa của `tcp_rmem` xuống 2 MiB thì `tcp_collapse` còn tối đa 3 ms. Họ chọn **4 MiB** để không hại throughput của kết nối có RTT dài.
+
+**Áp vào hệ thống của bạn.**
+
+- `sysctl net.ipv4.tcp_rmem`. Mặc định của kernel cho mức tối đa là từ 128 KB tới 32 MB tùy RAM. Nếu ai đó đã tăng nó theo một bài "tuning Linux" trên mạng, hãy hỏi lý do.
+- `nstat -az TcpExtTCPRcvCollapsed`: số này tăng nhanh cùng lúc với độ trễ là đáng xem.
+- Tính BDP trước khi tăng buffer: 1 Gbps với RTT 20 ms chỉ cần 2,5 MB.
+
+**Giới hạn.** Bài không ghi năm kernel cụ thể và đã khá cũ; con số mili giây không chuyển sang máy bạn được. Bài học là buffer lớn hơn không miễn phí.
+
+---
+
+## Nguồn tham khảo
+
+Truy cập ngày 2026-12-29.
+
+**Case**
+
+- GitHub, [Debugging network stalls on Kubernetes](https://github.blog/engineering/debugging-network-stalls-on-kubernetes/)
+- Cloudflare, [The story of one latency spike](https://blog.cloudflare.com/the-story-of-one-latency-spike/)
+- Cloudflare, [SYN packet handling in the wild](https://blog.cloudflare.com/syn-packet-handling-in-the-wild/) (SYN queue, accept queue, SYN cookie)
+
+**Kernel**
+
+- Linux, [IP Sysctl](https://docs.kernel.org/networking/ip-sysctl.html)
+- Mã nguồn Linux, [`tcp_conn_request()`](https://github.com/torvalds/linux/blob/master/net/ipv4/tcp_input.c) (điều kiện bỏ SYN) và [`inet_connection_sock.h`](https://github.com/torvalds/linux/blob/master/include/net/inet_connection_sock.h) (giới hạn queue)
+- [RFC 6928](https://www.rfc-editor.org/rfc/rfc6928) (initial window 10 gói)
+
+**Thư viện**
+
+- [Spring Cloud OpenFeign](https://docs.spring.io/spring-cloud-openfeign/reference/spring-cloud-openfeign.html), Apache HttpClient 5: [`RequestConfig`](https://github.com/apache/httpcomponents-client/blob/master/httpclient5/src/main/java/org/apache/hc/client5/http/config/RequestConfig.java), [`ConnectionConfig`](https://github.com/apache/httpcomponents-client/blob/master/httpclient5/src/main/java/org/apache/hc/client5/http/config/ConnectionConfig.java)
+- [Tomcat 11 HTTP Connector](https://tomcat.apache.org/tomcat-11.0-doc/config/http.html), Netty [`NetUtil`](https://github.com/netty/netty/blob/4.1/common/src/main/java/io/netty/util/NetUtil.java)
+- JDK 21, [Networking Properties](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/net/doc-files/net-properties.html)
 
 ---
 
