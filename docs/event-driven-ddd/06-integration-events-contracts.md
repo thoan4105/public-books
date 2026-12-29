@@ -2,7 +2,7 @@
 title: Integration Event và hợp đồng giữa các context
 chapter: 6
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 6. Integration Event và hợp đồng giữa các context
@@ -174,6 +174,9 @@ Trục đánh đổi: **coupling runtime** (availability) với **coupling schem
 **Thứ tự sai giữa các loại event.** Triệu chứng: Kitchen nhận `OrderCancelledByCustomer` trước `OrderPlaced`, tạo phiếu nấu cho đơn đã huỷ. Nguyên nhân gốc: mỗi loại event một topic. Phát hiện: consumer ghi nhận event cho aggregate chưa biết; so `occurredAt`. Khắc phục: gộp các event của một aggregate về một topic, key = aggregate id.
 
 **Dữ liệu cá nhân không xoá được.** Triệu chứng: yêu cầu xoá dữ liệu của khách không thực hiện được vì số điện thoại nằm trong event đã lưu 7 ngày ở năm topic và trong bản sao của ba consumer. Nguyên nhân gốc: ECST không lọc PII. Phát hiện: quét schema tìm field PII. Khắc phục: bỏ PII khỏi event, thay bằng id; xem chương 10 cho dữ liệu đã nằm trong log.
+
+!!! note "Case production liên quan"
+    Hợp đồng dữ liệu đổi nghĩa mà không đổi tên: xem [Knight Capital ở chương 13](./13-event-versioning.md#case-knight). Kiểm tra schema ở một cửa duy nhất trước khi vào log: xem gateway của [New York Times ở chương 10](./10-event-sourcing.md#case-nyt).
 
 ## 6.7 Câu hỏi Senior/Architect
 

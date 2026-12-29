@@ -2,7 +2,7 @@
 title: Tổng quan
 chapter: 0
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 0. Tổng quan
@@ -13,7 +13,7 @@ updated: 2026-10-09
 
 Viết cho backend engineer 3–5 năm kinh nghiệm, dùng Java và Spring Boot, đã biết DDD tactical cơ bản (Entity, Value Object, Repository) và đã từng produce/consume trên một message broker. Không giả định bạn đã làm Event Sourcing, CQRS, saga hay EventStorming — đó là những thứ bộ tài liệu dạy.
 
-Code ví dụ dùng Java 25 (LTS), Spring Boot 4.1, Spring Modulith 2.1, Kafka 4.x và PostgreSQL. Phần lớn nội dung ở cấp pattern và áp dụng được cho stack khác; chỗ nào quyết định phụ thuộc vào version cụ thể, chương đó ghi rõ version và ngày tra cứu.
+Code ví dụ dùng Java 25 (LTS), Spring Boot 4.2, Spring Modulith 2.2, Kafka 4.4 và PostgreSQL 19. Phần lớn nội dung ở cấp pattern và áp dụng được cho stack khác; chỗ nào quyết định phụ thuộc vào version cụ thể, chương đó ghi rõ version và ngày tra cứu.
 
 Đọc hết khoảng 4–5 giờ. Mỗi chương tự đứng được nhờ phần "Tiền đề" ở đầu chương.
 
@@ -63,13 +63,31 @@ Tra theo triệu chứng:
 |---|---|
 | Event mất, đơn tồn tại nhưng không ai phản ứng | [7.6](./07-reliable-publishing-outbox.md), [14.6](./14-testing-observability.md) |
 | Xử lý trùng (hoàn tiền hai lần, hai phiếu nấu) | [8.2.1–8.2.2](./08-consumer-idempotency-ordering.md) |
-| Event đến sai thứ tự | [8.2.3–8.2.4](./08-consumer-idempotency-ordering.md) |
+| Event đến sai thứ tự | [8.2.3–8.2.4](./08-consumer-idempotency-ordering.md); nếu có nhiều relay song song: [7.2.2](./07-reliable-publishing-outbox.md) |
 | Một partition đứng, lag tăng tuyến tính | [8.6](./08-consumer-idempotency-ordering.md) |
 | Quy trình treo ở một bước | [9.6](./09-saga-process-manager.md) |
 | Retry storm, `OptimisticLockException` | [4.6](./04-aggregate-consistency-boundary.md) |
 | Người dùng thấy dữ liệu cũ ngay sau thao tác | [11.2.4](./11-cqrs-read-models.md) |
 | Consumer vỡ sau khi producer deploy | [13.6](./13-event-versioning.md) |
+| Vượt giới hạn voucher, tồn kho dù đã kiểm tra | [4.2.4](./04-aggregate-consistency-boundary.md), [10.2.5](./10-event-sourcing.md) |
 | Đĩa PostgreSQL đầy vì WAL | [7.6](./07-reliable-publishing-outbox.md) |
+
+### Case production trong bộ này
+
+*Ăn Liền* là hệ thống hư cấu. Các case dưới đây là hệ thống thật, có bài gốc hoặc nguồn công khai:
+
+| Case | Bài học | Ở đâu |
+|---|---|---|
+| Shopify, giữ chỗ tồn kho | Hot aggregate tách thành từng đơn vị; nút thắt thật là connection | [Chương 4](./04-aggregate-consistency-boundary.md#case-shopify) |
+| Zapier, outbox trên SQLite | Outbox làm bộ đệm trước broker, và vì sao họ bỏ | [Chương 7](./07-reliable-publishing-outbox.md#case-zapier) |
+| New York Times, Monolog | Một log làm nguồn sự thật, dựng lại read model bằng phát lại | [Chương 10](./10-event-sourcing.md#case-nyt) |
+| Nat Pryce | Nhầm event-sourced với event-driven | [Chương 10](./10-event-sourcing.md#case-pryce) |
+| PostNL, IoT trên Flink | Event đến muộn; trộn event time với processing time | [Chương 12](./12-stream-processing-domain.md#case-postnl) |
+| Knight Capital | Dùng lại tên cũ với nghĩa mới | [Chương 13](./13-event-versioning.md#case-knight) |
+| Stripe Ledger | Phát hiện event **không** đến | [Chương 14](./14-testing-observability.md#case-stripe) |
+| Chris Kiehl | Cái giá của event sourcing sau một năm | [Chương 15](./15-adoption-antipatterns.md#case-kiehl) |
+
+Muốn tự tay gây lỗi rồi sửa: [chương 16, Lab](./16-lab.md). Tám thí nghiệm, chỉ cần JDK và Maven.
 
 ## 0.4 Phạm vi & non-goals
 
@@ -97,4 +115,4 @@ Bộ tài liệu bao phủ: strategic design (bounded context, context map) nhì
 - **Bảng trade-off** luôn có cột "khi nào thắng" và "khi nào thua", theo sau là khuyến nghị có chủ kiến và điều kiện khiến tác giả đổi ý.
 - **Best practice** luôn có dạng: làm gì → vì sao (cơ chế) → khi nào không áp dụng.
 - **Mức độ chắc chắn**: fact có nguồn được trích dẫn trong mục "Nguồn tham khảo" của chương và gom ở [Phụ lục B](./appendix-b-references.md); suy luận được viết kèm chuỗi lý do; quan điểm cá nhân được gắn nhãn ("quan điểm của tôi", "tôi khuyến nghị"); điều chưa xác minh được ghi rõ là chưa xác minh. Những phần dễ lỗi thời nhất được liệt kê ở [Phụ lục D](./appendix-d-maintenance.md).
-- **Version và ngày**: mọi version là "tính đến 10/2026"; nguồn có ngày truy cập.
+- **Version và ngày**: mọi version là "tính đến 12/2026"; nguồn có ngày truy cập.

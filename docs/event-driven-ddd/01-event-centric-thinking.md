@@ -2,7 +2,7 @@
 title: Tư duy hướng sự kiện — event, command và bốn nghĩa của "event-driven"
 chapter: 1
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 1. Tư duy hướng sự kiện — event, command và bốn nghĩa của "event-driven"
@@ -144,6 +144,9 @@ Event-driven có chi phí cố định cao: broker, schema, [idempotent consumer
 **Consumer từ chối event và kẹt vĩnh viễn.** Triệu chứng: một partition không tiến, lag tăng tuyến tính, log lặp lại cùng exception validation. Nguyên nhân gốc: consumer coi event như command và ném lỗi khi dữ liệu "không hợp lệ" theo góc nhìn của nó. Phát hiện: lag của một partition tăng trong khi các partition khác bình thường; cùng offset xuất hiện lặp lại trong log. Khắc phục: xử lý event không phù hợp bằng cách ghi nhận và bỏ qua hoặc chuyển [dead letter queue](./appendix-a-glossary.md#dead-letter-queue) (chương 8), và sửa lỗi ở producer.
 
 **Thay đổi ở một service làm vỡ ba service khác dù "đã decoupled".** Triệu chứng: đổi nghĩa một field trong event, release xong thì báo cáo doanh thu sai. Nguyên nhân gốc: event là hợp đồng công khai nhưng được đối xử như chi tiết nội bộ. Phát hiện: contract test (chương 14) và schema registry với compatibility check (chương 13). Khắc phục: tách domain event nội bộ khỏi integration event công khai (chương 6).
+
+!!! note "Case production liên quan"
+    Nhầm hai nghĩa của "event-driven" không chỉ là chuyện chữ nghĩa. [Team của Nat Pryce](./10-event-sourcing.md#case-pryce) dùng cùng một event vừa để ghi lịch sử vừa để kích hoạt việc khác, và phải sửa lại kiến trúc.
 
 ## 1.7 Câu hỏi Senior/Architect
 

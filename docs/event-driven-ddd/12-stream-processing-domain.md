@@ -2,7 +2,7 @@
 title: Stream processing gặp domain — từ luồng thô đến domain event
 chapter: 12
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 12. Stream processing gặp domain — từ luồng thô đến domain event
@@ -61,7 +61,7 @@ Kafka Streams có `processing.guarantee` mặc định là `at_least_once`, và 
 
 ### 12.2.6 Kafka Streams hay Flink
 
-Kafka Streams là thư viện chạy trong ứng dụng Java của bạn, cùng version với Kafka (bản mới nhất tại thời điểm viết, 08/10/2026, là 4.3.1; hành vi trích dẫn trong chương lấy từ docs 4.2 và không đổi ở các điểm được dùng) [Kafka downloads]. Flink là một cluster xử lý riêng; bản ổn định mới nhất là 2.3.0, và Flink 2.0 (03/2025) đưa state management tách rời (disaggregated state) vào và gỡ bỏ DataSet API cùng các API source/sink cũ [Flink 2.0; Flink downloads]. Khác biệt quyết định không nằm ở tính năng mà ở mô hình vận hành: Kafka Streams deploy như mọi service Spring, còn Flink cần đội vận hành một hệ thống phân tán thêm.
+Kafka Streams là thư viện chạy trong ứng dụng Java của bạn, cùng version với Kafka (bản mới nhất ngày 29/12/2026 là 4.4.0; hành vi trích dẫn trong chương lấy từ docs 4.2) [Kafka downloads]. Flink là một cluster xử lý riêng; bản ổn định mới nhất là 2.4.0, và Flink 2.0 (03/2025) đưa state management tách rời (disaggregated state) vào và gỡ bỏ DataSet API cùng các API source/sink cũ [Flink 2.0; Flink downloads]. Khác biệt quyết định không nằm ở tính năng mà ở mô hình vận hành: Kafka Streams deploy như mọi service Spring, còn Flink cần đội vận hành một hệ thống phân tán thêm.
 
 ## 12.3 Ví dụ thực tế
 
@@ -137,6 +137,31 @@ Trục đánh đổi: **thông lượng và khả năng xử lý thời gian** v
 
 **Hai nguồn sự thật về trạng thái đơn.** Triệu chứng: processor tính phí chờ cho đơn đã huỷ. Nguyên nhân gốc: logic nghiệp vụ (tính phí) đặt trong processor với bản sao trạng thái đơn cũ. Phát hiện: đối soát phí chờ với trạng thái đơn. Khắc phục: chuyển quyết định về aggregate; processor chỉ phát sự việc phát hiện được.
 
+### Case production: PostNL và event đến muộn {#case-postnl}
+
+**Bối cảnh.** PostNL, bưu chính Hà Lan, theo dõi hơn 380.000 xe lồng chở hàng bằng cảm biến Bluetooth. Dữ liệu thô lên tới hàng tỷ bản ghi. Một ứng dụng gom chúng theo cửa sổ thời gian; các dịch vụ phía sau mới sinh event có nghĩa, như xe vào khu vực nào hay còn sẵn sàng không. Đây đúng là đường đi "luồng thô → domain event" của chương này.
+
+**Vấn đề.** Thiết bị mất sóng rồi gửi dồn, nên dữ liệu đến muộn vài phút và sai thứ tự. Khi chuyển từ công nghệ cũ sang Flink, hệ thống phía sau không sửa được, nên kết quả mới phải **giống hệt** kết quả cũ. Mà logic cũ lại trộn hai loại thời gian: gom theo giờ thiết bị ghi, nhưng phát kết quả theo giờ máy chủ.
+
+**Cách xử lý.**
+
+| Bước | Chi tiết |
+|---|---|
+| Bỏ Flink SQL, Table API và cửa sổ có sẵn | Không tái tạo được logic lai |
+| Viết bằng `KeyedProcessFunction` | Tự giữ state và timer |
+| Test tích hợp chạy song song bản cũ và bản mới | Cùng đầu vào, so đầu ra |
+| Shadow mode với dữ liệu production | Cả hai ghi ra S3 để so, rồi mới chuyển |
+
+**Cái giá.** Tự quản state thì có nguy cơ **rò state**: một nhánh quên xoá là state phình mãi. Họ phải kiểm tra riêng việc này. Bài học họ tự rút ra: đừng trộn event time với processing time.
+
+**Áp vào hệ thống của bạn.**
+
+- Ghi rõ mỗi cửa sổ dùng đồng hồ nào để **gom** và đồng hồ nào để **phát**. Hai câu trả lời khác nhau là bạn đang có logic lai.
+- Theo dõi kích thước state theo tuần, không chỉ lúc test tải.
+- Thay stream processor thì chạy song song và so đầu ra trước khi chuyển.
+
+**Giới hạn.** Bài đăng trên blog AWS, đồng tác giả là người của PostNL và AWS, nên có phần giới thiệu dịch vụ. Không có số về độ trễ hay tỷ lệ event muộn.
+
 ## 12.7 Câu hỏi Senior/Architect
 
 1. Bản ghi GPS có phải domain event không? Lập luận theo tiêu chí nào? — *Ý chính: không ghi quyết định; không có aggregate; tần suất do thiết bị; ý nghĩa nằm ở chuỗi.*
@@ -160,3 +185,7 @@ Trục đánh đổi: **thông lượng và khả năng xử lý thời gian** v
 - [Flink time] Apache Flink, "Timely Stream Processing". https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/ — truy cập 2026-10-08.
 - [Flink 2.0] Apache Flink, "Apache Flink 2.0.0: A new Era of Real-Time Data Processing", 24/03/2025. https://flink.apache.org/2025/03/24/apache-flink-2.0.0-a-new-era-of-real-time-data-processing/ — truy cập 2026-10-08.
 - [Flink downloads] Apache Flink Downloads. https://flink.apache.org/downloads/ — truy cập 2026-10-08.
+
+Thêm khi cập nhật, truy cập ngày 2026-12-29:
+
+- [PostNL] "How PostNL processes billions of IoT events with Amazon Managed Service for Apache Flink", AWS Big Data Blog, 15/07/2024. https://aws.amazon.com/blogs/big-data/how-postnl-processes-billions-of-iot-events-with-amazon-managed-service-for-apache-flink

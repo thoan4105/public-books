@@ -18,6 +18,22 @@
 - ⚠️ **Wix, 5 cạm bẫy** https://medium.com/wix-engineering/event-driven-architecture-5-pitfalls-to-avoid-b3ebf885bdb1 (chưa có dữ kiện)
 - ⚠️ **DoorDash, Cadence dự phòng** https://careersatdoordash.com/blog/building-reliable-workflows-cadence-as-a-fallback-for-event-driven-processing/ (chưa có dữ kiện; hợp bài 09)
 
+## Thêm khi viết (2026-12-29)
+
+- ✅ **Shopify, giữ chỗ tồn kho (2026)** `[ed-shopify]` https://shopify.engineering/scaling-inventory-reservations → 04
+- ✅ **PostNL, IoT trên Flink (2024)** `[ed-postnl]` https://aws.amazon.com/blogs/big-data/how-postnl-processes-billions-of-iot-events-with-amazon-managed-service-for-apache-flink → 12
+- ✅ **Stripe Ledger (2024)** `[ed-stripe]` https://stripe.dev/blog/ledger-stripe-system-for-tracking-and-validating-money-movement → 14
+- ✅ (thứ cấp) **Knight Capital (2012)** `[ed-knight-varma]`, `[ed-knight-seven]` → 13. Bản gốc của SEC trả 403.
+- ✅ **EDPB Guidelines 02/2025, bản cuối v2 (07/07/2026)** `[ed-edpb]` → 10.2.6
+- ✅ **Spring Modulith 2.2, Application Events** `[ed-modulith-events]` → 7.2.4
+
+Điều rút ra từ lab, trái với bản cũ của bài:
+
+- Khoá aggregate sau `SKIP LOCKED` vẫn đảo thứ tự.
+- `pg_snapshot_xmin` chỉ bị giữ bởi transaction đã ghi, không bởi báo cáo chỉ đọc.
+- `SELECT txid::text ... ORDER BY txid` sắp theo chuỗi.
+- Append condition kiểu DCB ở `READ COMMITTED` vượt giới hạn; test tải qua một lần không đủ để thấy.
+
 ## Tham khảo
 
 https://github.com/ddd-crew/ddd-starter-modelling-process `[ed-dddcrew]` · https://github.com/ddd-by-examples/library `[ed-esbyex]`

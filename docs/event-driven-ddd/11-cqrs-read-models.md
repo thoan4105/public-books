@@ -2,7 +2,7 @@
 title: CQRS và Read Model
 chapter: 11
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 11. CQRS và Read Model
@@ -153,6 +153,9 @@ Trục đánh đổi: **khả năng mở rộng và tối ưu đọc** với **�
 **Trạng thái hiển thị "không thể xảy ra".** Triệu chứng: màn hình hiện "tài xế đã lấy món" khi "nhà hàng chưa xác nhận". Nguyên nhân gốc: read model ghép nhiều nguồn có độ trễ khác nhau, projection ghi đè một trạng thái chung. Phát hiện: query tìm tổ hợp trạng thái vô lý. Khắc phục: lưu trạng thái từng nguồn riêng, suy ra trạng thái hiển thị theo quy tắc ưu tiên.
 
 **Projection tụt lại ngày càng xa.** Triệu chứng: consumer lag của projection tăng đều giờ cao điểm, không về 0. Nguyên nhân gốc: mỗi event một transaction với một round-trip DB; thông lượng projection thấp hơn thông lượng event. Phát hiện: consumer lag theo group (chương 14). Khắc phục: xử lý theo batch trong một transaction; tăng partition nếu cần song song — nhưng tăng partition đổi ánh xạ key sang partition và tạm phá thứ tự theo key ([chương 8](./08-consumer-idempotency-ordering.md)); projection có version check như 11.3 chịu được, projection áp delta thì phải drain consumer trước khi đổi.
+
+!!! note "Case production liên quan"
+    [New York Times](./10-event-sourcing.md#case-nyt) phát lại toàn bộ log vào một index Elasticsearch mới mỗi khi đổi schema, thay vì sửa index đang chạy. Khi phát lại, họ tắt replication của index mới cho nhanh, bắt kịp dữ liệu hiện tại rồi mới bật lại và chuyển sang. Phía ngược lại, [Chris Kiehl](./15-adoption-antipatterns.md#case-kiehl) nhắc rằng mỗi projection thêm vào là thêm một nơi phải sửa khi event đổi.
 
 ## 11.7 Câu hỏi Senior/Architect
 

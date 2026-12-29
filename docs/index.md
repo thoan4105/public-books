@@ -31,7 +31,7 @@ Chín bộ tài liệu về hệ thống backend, viết bằng tiếng Việt c
 |---|---|---|
 | [Design Pattern từ bản chất](design-patterns-first-principles/README.md) | Suy ra pattern từ lực thiết kế và cơ chế ngôn ngữ thay vì học thuộc catalog GoF | 12 chương |
 | [Clean Architecture](clean-architecture-solution/README.md) | Dependency Rule, use case, adapter; modular monolith, bounded context, migrate legacy | 15 chương |
-| [Event-Driven DDD](event-driven-ddd/README.md) | Domain event, outbox, idempotency, saga, Event Sourcing, CQRS | 15 chương |
+| [Event-Driven DDD](event-driven-ddd/README.md) | Domain event, outbox, idempotency, saga, Event Sourcing, CQRS; có case thật và lab | 16 chương |
 
 ## Đọc từ đâu
 

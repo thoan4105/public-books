@@ -2,7 +2,7 @@
 title: Áp dụng vào hệ thống thật — lộ trình, anti-pattern và khung quyết định
 chapter: 15
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 15. Áp dụng vào hệ thống thật — lộ trình, anti-pattern và khung quyết định
@@ -130,7 +130,7 @@ Bảng tra cứu: với mỗi câu hỏi thiết kế, mặc định của bộ 
 | Set validation? | Unique constraint nếu cùng DB; aggregate-per-value | Quy trình nhiều bước, giá trị khan hiếm: reservation | 4 |
 | Event bên trong context? | Theo quyết định nghiệp vụ, dispatch sau commit | Cập nhật phụ phải nhất quán cùng DB: đồng bộ trong transaction | 5 |
 | Event ra ngoài context? | Lớp dịch, ECST, Avro, CloudEvents binary, topic theo aggregate | Dữ liệu nhạy cảm/lớn: Event Notification (thin event, consumer gọi lại nguồn) | 6 |
-| Phát tin cậy? | Modulith registry hoặc polling outbox với `xid8` | Thông lượng cao, đã có Connect: Debezium | 7 |
+| Phát tin cậy? | Modulith registry **có cấu hình gửi lại**, hoặc polling outbox với `xid8` | Thông lượng cao, đã có Connect: Debezium | 7 |
 | Consumer? | Inbox + version check, blocking retry ngắn, DLT | Không cần thứ tự: `@RetryableTopic` | 8 |
 | Quy trình nhiều bước? | Choreography nếu 2–3 bước không deadline | Deadline hoặc nhiều bước bù trừ: process manager | 9 |
 | Lưu trữ? | State-based + outbox | Lịch sử là yêu cầu nghiệp vụ: Event Sourcing | 10 |
@@ -159,6 +159,23 @@ Bảng tra cứu: với mỗi câu hỏi thiết kế, mặc định của bộ 
 
 **Chi phí vận hành vượt lợi ích.** Triệu chứng: team dành phần lớn thời gian cho Kafka, registry, DLQ, tracing, ít thời gian cho tính năng. Nguyên nhân gốc: đi thẳng vào giai đoạn 4 cho một hệ thống không cần. Phát hiện: tỉ lệ thời gian của team cho hạ tầng. Khắc phục: đánh giá lại theo tiêu chí ở chương 1; gộp lại những service không có lý do tách.
 
+### Case production: Chris Kiehl sau một năm với event sourcing {#case-kiehl}
+
+Đây là bài **ý kiến** của một kỹ sư (02/2019), không phải postmortem; tác giả không nêu tên công ty. Tôi vẫn đưa vào vì nó kể đúng những chỗ mà bài giới thiệu event sourcing thường bỏ qua.
+
+| Lời hứa | Điều tác giả gặp | Bộ tài liệu này bàn ở |
+|---|---|---|
+| Hệ thống khác chỉ cần nghe event của bạn | Đọc event thô của nhau là dính chặt; và không ai còn biết luồng chạy thế nào | [Chương 6](./06-integration-events-contracts.md): lớp dịch; [chương 9](./09-saga-process-manager.md): process manager |
+| Event là sự thật bất biến | Khoảng một tháng sau, đổi hướng sản phẩm, có event không còn ý nghĩa | [Chương 13](./13-event-versioning.md) |
+| Có sẵn audit log | Quá chi tiết để dùng trực tiếp; vẫn phải viết projection | [Chương 5](./05-domain-event-design.md): độ hạt |
+| Muốn view mới thì dựng projection | Mỗi projection là thêm một nơi phải sửa khi event đổi, cộng với độ trễ | [Chương 11](./11-cqrs-read-models.md) |
+
+Gợi ý của tác giả: nhiều trường hợp chỉ cần **bảng lịch sử** bên cạnh bảng trạng thái, và nó cho khoảng 80% giá trị.
+
+**Áp vào hệ thống của bạn.** Trước khi chọn event sourcing cho một context, viết ra ba câu hỏi về quá khứ mà nghiệp vụ thật sự hỏi. Nếu bảng lịch sử trả lời được cả ba, dùng bảng lịch sử.
+
+**Giới hạn.** Chỉ là trải nghiệm của một team. So với [case của Nat Pryce](./10-event-sourcing.md#case-pryce): cũng vấp nhiều lỗi, nhưng họ sửa được và giữ event sourcing. Khác biệt đáng chú ý là họ dùng nó **trong một** ứng dụng, không dùng làm kênh nối các service.
+
 ## 15.7 Câu hỏi Senior/Architect
 
 1. Vì sao bạn khuyên bắt đầu bằng modular monolith thay vì microservices? Khi nào lời khuyên này sai? — *Ý chính: chi phí sửa ranh giới theo lớp vật lý; ranh giới đầu tiên thường sai; tổ chức đã tách cứng.*
@@ -176,3 +193,7 @@ Bảng tra cứu: với mỗi câu hỏi thiết kế, mặc định của bộ 
 - [Fowler Strangler Fig] Martin Fowler, "Strangler Fig", bản viết lại 22/08/2024. https://martinfowler.com/bliki/StranglerFigApplication.html — truy cập 2026-10-08.
 - [Fowler 2017] Martin Fowler, "What do you mean by 'Event-Driven'?", 2017. https://martinfowler.com/articles/201701-event-driven.html — truy cập 2026-10-08.
 - [Ruecker] Bernd Ruecker, về "pinball machine architecture", 20/04/2020. https://twitter.com/berndruecker/status/1252225715035975682 — truy cập 2026-10-08.
+
+Thêm khi cập nhật, truy cập ngày 2026-12-29:
+
+- [Kiehl] Chris Kiehl, "Event Sourcing is Hard", 03/02/2019. https://chriskiehl.com/article/event-sourcing-is-hard

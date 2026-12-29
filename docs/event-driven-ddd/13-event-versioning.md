@@ -2,7 +2,7 @@
 title: Versioning và tiến hoá schema sự kiện
 chapter: 13
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 13. Versioning và tiến hoá schema sự kiện
@@ -166,6 +166,35 @@ Trục đánh đổi: **chi phí thay đổi hôm nay** với **nợ kỹ thuậ
 
 **Phiên bản cũ không bao giờ chết.** Triệu chứng: producer vẫn phát song song v1 và v2 sau hai năm. Nguyên nhân gốc: không có ngày sunset, không biết ai còn đọc v1. Phát hiện: consumer group còn đọc topic v1 (event catalog, [chương 14](./14-testing-observability.md)). Khắc phục: công bố sunset; liên hệ từng consumer; tắt v1 theo lịch.
 
+[Lab 8](./16-lab.md#lab-8) kiểm tra hai điều của chương này bằng chính thư viện Avro: chuỗi thay đổi hợp lệ từng bước vẫn làm bản mới không đọc được dữ liệu cũ, và đổi nghĩa một field thì Avro báo tương thích.
+
+### Case production: Knight Capital dùng lại một cờ cũ với nghĩa mới {#case-knight}
+
+**Bối cảnh.** Knight Capital là công ty chứng khoán Mỹ. Hệ thống định tuyến lệnh của họ có chức năng "Power Peg", ngừng dùng từ 2003 nhưng code vẫn nằm trên máy chủ, bật bằng một cờ trong lệnh. Năm 2012 họ viết chức năng mới cho chương trình RLP của sàn New York, và **dùng lại đúng cờ đó**.
+
+**Chuyện gì xảy ra.** Code mới được triển khai dần lên 8 máy từ 27/07. Một máy bị sót, không ai kiểm tra lại. Sáng 01/08/2012, lệnh mang cờ này đi tới cả 8 máy:
+
+```mermaid
+flowchart LR
+  O[Lệnh mang cờ] --> A[7 máy code mới]
+  O --> B[1 máy code cũ]
+  A --> C[hiểu là RLP: đúng]
+  B --> D[hiểu là Power Peg:<br/>gửi lệnh con không dừng]
+```
+
+Bộ đếm để Power Peg biết khi nào dừng đã bị dời chỗ từ 2005 và không được test lại. 212 lệnh nhỏ của khách biến thành hơn 4 triệu lần khớp trên 154 mã trong 45 phút. Công ty lỗ hơn 460 triệu USD, và sau đó bị SEC phạt 12 triệu.
+
+**Cơ chế, nói theo ngôn ngữ của chương.** Đây là thay đổi ngữ nghĩa: hình dạng dữ liệu y nguyên, nghĩa khác hẳn. Không schema registry nào bắt được. Và nó nổ đúng lúc bản cũ với bản mới cùng chạy, trạng thái mà **mọi** đợt rolling deploy đều đi qua.
+
+**Áp vào hệ thống của bạn.**
+
+- Đổi nghĩa thì đổi tên. Tên cũ không bao giờ được dùng lại, kể cả khi nghĩ rằng không còn ai đọc.
+- Trước khi phát giá trị mới, xác nhận **mọi** instance của consumer đã lên bản mới. Đừng suy ra từ việc lệnh deploy đã chạy xong.
+- Xoá code xử lý event đã khai tử. Code chết vẫn chạy được nếu có dữ liệu kích hoạt nó.
+- Field lạ hoặc giá trị lạ nên đi vào DLQ, không nên đoán.
+
+**Giới hạn.** Đây là cờ trong lệnh giao dịch, không phải event trên Kafka. Tôi không mở được bản gốc quyết định của SEC (Release 34-70694, 16/10/2013), nên dựa vào hai bài thứ cấp, trong đó bài của Varma trích nguyên văn các đoạn của quyết định.
+
 ## 13.7 Câu hỏi Senior/Architect
 
 1. Cho ví dụ một thay đổi đi qua compatibility check nhưng vẫn là breaking. — *Ý chính: đổi nghĩa giữ schema; registry chỉ so cấu trúc.*
@@ -180,3 +209,8 @@ Trục đánh đổi: **chi phí thay đổi hôm nay** với **nợ kỹ thuậ
 - [Confluent schema evolution] Confluent, "Schema Evolution and Compatibility". https://docs.confluent.io/platform/current/schema-registry/fundamentals/schema-evolution.html — truy cập 2026-10-08.
 - [Fowler TolerantReader] Martin Fowler, "TolerantReader", 09/05/2011. https://martinfowler.com/bliki/TolerantReader.html — truy cập 2026-10-08.
 - [Young, esversioning] Greg Young, *Versioning in an Event Sourced System*, Leanpub (cập nhật 2017). https://leanpub.com/esversioning — truy cập 2026-10-08.
+
+Thêm khi cập nhật, truy cập ngày 2026-12-29:
+
+- [Varma] Jayanth R. Varma, "SEC order explains Knight Capital systems failure", 2013 (nguồn thứ cấp, trích quyết định của SEC). https://www.jrvarma.in/blog/Y2013/Knight-Capital.html
+- [Seven] Doug Seven, "Knightmare: A DevOps Cautionary Tale", 2014 (nguồn thứ cấp). https://dougseven.com/2014/04/17/knightmare-a-devops-cautionary-tale/

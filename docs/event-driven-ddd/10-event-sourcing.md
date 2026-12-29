@@ -2,7 +2,7 @@
 title: Event Sourcing — sự kiện làm nguồn sự thật
 chapter: 10
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 10. Event Sourcing — sự kiện làm nguồn sự thật
@@ -17,6 +17,9 @@ updated: 2026-10-09
 > - Khi nào cần snapshot, và khi nào nên thiết kế lại stream thay vì snapshot?
 > - DCB giải bài toán gì mà aggregate không giải được?
 > - Làm sao xoá dữ liệu cá nhân khỏi một log bất biến?
+
+!!! info "Phiên bản"
+    Đối chiếu ngày 2026-12-29 với PostgreSQL 19, spec DCB hiện hành, và bản cuối của EDPB Guidelines 02/2025 (v2, 07/07/2026).
 
 ## 10.1 Khái niệm & bài toán gốc
 
@@ -62,7 +65,9 @@ Aggregate-per-stream có một giới hạn mà chương 4 đã chạm tới: m�
 
 Với ví dụ voucher, query là: loại `VoucherRedeemed` với tag `voucher:TET2027`. Kết quả vừa cho tổng số lượt đã dùng, vừa cho biết khách 42 đã dùng chưa (mỗi event mang cả tag `customer:42`). Quyết định append `VoucherRedeemed` với điều kiện "không có event nào khớp query đó sau vị trí tôi đã đọc". Lưu ý mọi lượt dùng `TET2027` vẫn xung đột với nhau, giống hệt một aggregate theo voucher; cái DCB bỏ được là việc dựng và duy trì aggregate phụ `VoucherRedemption` như chương 4, chứ không phải contention.
 
-Trạng thái hệ sinh thái tính đến 10/2026: spec tại dcb.events không có số phiên bản và là một spec cộng đồng đang phát triển, chưa phải chuẩn [DCB spec]. Danh sách triển khai tương thích được liệt kê gồm Axon Server, EventSourcingDB, UmaDB và một số store khác; về thư viện Java có Axon Framework 5 [DCB libraries]. Axon Framework 5 GA vào cuối năm 2025 với hỗ trợ DCB (hai nguồn của AxonIQ ghi ngày khác nhau, tháng 10 và tháng 11) [Axon 5 release].
+**Tự làm append condition trên PostgreSQL** cần cẩn thận. Câu `INSERT ... SELECT ... WHERE NOT EXISTS (event khớp query sau vị trí đã đọc)` trông nguyên tử nhưng không đủ ở `READ COMMITTED`: hai transaction không thấy dòng chưa commit của nhau, nên cả hai cùng ghi được. [Lab 5](./16-lab.md#lab-5) dựng lại lỗi vượt giới hạn voucher theo cách này. Có hai cách sửa: chạy ở `SERIALIZABLE` và thử lại khi gặp lỗi `40001`, hoặc lấy advisory lock theo tag trước khi đọc.
+
+Trạng thái hệ sinh thái tính đến 12/2026: spec tại dcb.events không có số phiên bản và là một spec cộng đồng đang phát triển, chưa phải chuẩn [DCB spec]. Danh sách triển khai tương thích được liệt kê gồm Axon Server, EventSourcingDB, UmaDB, TamarackDB và Tephra; về thư viện Java có Axon Framework 5, Occurrent và sliceworkz/eventstore (chạy trên PostgreSQL) [DCB libraries]. Axon Framework 5 GA vào cuối năm 2025 với hỗ trợ DCB (hai nguồn của AxonIQ ghi ngày khác nhau, tháng 10 và tháng 11) [Axon 5 release].
 
 Các phê bình đáng nghe: tag quá rộng (chạm một nửa lượng ghi) biến store thành một stream khổng lồ với contention tương ứng; mọi handler phải theo vòng đọc–quyết định–append–retry một cách kỷ luật; và DCB không giải bài toán phân tán — ranh giới vắt qua nhiều node lại thành transaction phân tán [denbeke DCB].
 
@@ -73,7 +78,13 @@ Các phê bình đáng nghe: tag quá rộng (chạm một nửa lượng ghi) b
 - **[Crypto-shredding](./appendix-a-glossary.md#crypto-shredding)**: mã hoá dữ liệu cá nhân trong event bằng một khoá riêng cho mỗi chủ thể; khi cần xoá, huỷ khoá [Verraes, throw away the key].
 - **Forgettable Payloads**: không đưa dữ liệu cá nhân vào event; event chỉ mang tham chiếu tới một kho riêng có thể xoá được [Verraes, forgettable payloads].
 
-Điều quan trọng về mặt pháp lý: tôi không tìm thấy cơ quan quản lý nào xác nhận rõ ràng rằng crypto-shredding đủ để coi là "xoá" đối với event store. Ngay dưới bài viết của Verraes có ý kiến rằng dữ liệu đã mã hoá vẫn là dữ liệu cá nhân [Verraes, throw away the key]. Theo các bản tóm tắt, hướng dẫn 02/2025 của EDPB về blockchain có vẻ chấp nhận hướng làm dữ liệu không còn nhận diện được (xoá dữ liệu ngoài chuỗi, huỷ khoá) — nhưng tôi chưa đối chiếu được văn bản gốc, và đó là bối cảnh blockchain, không phải event store [EDPB 02/2025]. Vì vậy Forgettable Payloads là lựa chọn an toàn hơn về pháp lý, và mọi thiết kế nên được tư vấn pháp lý.
+Điều quan trọng về mặt pháp lý: tôi không tìm thấy cơ quan quản lý nào xác nhận rõ rằng crypto-shredding đủ để coi là "xoá" đối với event store. Tài liệu chính thức gần nhất là hướng dẫn 02/2025 của EDPB về **blockchain**, cũng là một log khó sửa; bản cuối ra ngày 07/07/2026 [EDPB 02/2025]. Ba điểm đáng chú ý:
+
+- Huỷ khoá làm dữ liệu không đọc được, nhưng chỉ tới khi thuật toán bị phá, hoặc nếu khoá chưa từng lộ.
+- Dữ liệu cá nhân đã mã hoá **vẫn là dữ liệu cá nhân**; mã hoá không miễn trừ nghĩa vụ GDPR.
+- EDPB khuyên không ghi dữ liệu cá nhân lên chuỗi, dù ở dạng rõ, mã hoá hay hash, mà để ngoài chuỗi. Xoá phần ngoài chuỗi có thể đủ để không còn nhận diện được người đó, tuỳ trường hợp.
+
+Event store không phải blockchain: bạn kiểm soát mọi bản sao và có thể viết lại log. Nhưng lập luận về mã hoá thì áp dụng như nhau, và hướng "để ngoài chuỗi" chính là Forgettable Payloads. Vì vậy đó là lựa chọn an toàn hơn, và mọi thiết kế nên được tư vấn pháp lý.
 
 Xoá còn phải phủ mọi bản sao ngoài event store: read model (rebuild hoặc xoá theo `customerId`), integration event đã phát lên topic (không đưa PII lên topic, hoặc giới hạn retention — [chương 6](./06-integration-events-contracts.md)), và backup. Forgettable Payloads chỉ giải phần event store.
 
@@ -104,6 +115,7 @@ public final class Wallet {
     private final UUID customerId;
     private long balanceVnd;
     private int version;                               // = số event đã áp
+    private boolean closed;                            // tháng đã khoá sổ
 
     public static Wallet rehydrate(UUID customerId, OpeningBalance opening, List<WalletEvent> events) {
         var w = new Wallet(customerId, opening.balanceVnd());
@@ -112,6 +124,9 @@ public final class Wallet {
     }
 
     public List<WalletEvent> pay(UUID orderId, long amountVnd, Instant now) {
+        if (closed) {
+            throw new StreamClosed(customerId);        // tầng gọi tìm lại stream tháng hiện tại rồi thử lại
+        }
         if (amountVnd > balanceVnd) {
             throw new InsufficientBalance(customerId, balanceVnd, amountVnd);  // command bị từ chối
         }
@@ -122,7 +137,7 @@ public final class Wallet {
         switch (e) {
             case WalletCredited c -> balanceVnd += c.amountVnd();
             case WalletDebited d  -> balanceVnd -= d.amountVnd();
-            case MonthClosed m    -> { /* chỉ xuất hiện cuối stream tháng; không đổi số dư */ }
+            case MonthClosed m    -> closed = true;    // event cuối cùng của stream
         }
         version++;
     }
@@ -146,6 +161,8 @@ class PayWithWallet {
 
 Quyết định "closing the books theo tháng" giữ mỗi stream ở mức vài trăm event cho khách dùng nhiều nhất, nên không cần snapshot. Event `MonthClosed` mang số dư cuối tháng và là `OpeningBalance` của stream tháng sau. Cơ chế đóng kỳ: một job lúc chuyển tháng append `MonthClosed` vào stream cũ với expected version — nếu một command ghi chen vào, job nhận xung đột và thử lại. Command nào tìm stream tháng mới mà chưa có opening thì tự đóng sổ tháng trước trước (idempotent nhờ ràng buộc UNIQUE), rồi mới ghi.
 
+Ràng buộc version **không** tự bảo vệ được stream đã đóng. Một node có đồng hồ chậm vài giây vẫn nghĩ đang là tháng cũ, đọc stream gồm cả `MonthClosed`, và append vào sau với version hợp lệ. Khoản trừ đó nằm trong tháng đã khoá sổ, còn số dư đầu tháng mới thì không biết tới nó: khách tiêu tiền mà số dư không giảm. Cờ `closed` ở trên chặn việc này, và [Lab 4](./16-lab.md#lab-4) chạy cả hai phiên bản. `WalletCredited` cũng phải kiểm tra như vậy.
+
 Câu hỏi "số dư lúc 14:00 hôm qua" được trả lời bằng cách rehydrate stream tháng tương ứng tới thời điểm đó. Một ví state-based có bảng giao dịch cũng trả lời được câu này, nhưng khi đó số dư và bảng giao dịch là hai thứ có thể lệch nhau nếu một đường ghi quên cập nhật cả hai. Với ES, số dư *được tính từ* event, nên không có đường ghi thứ hai để lệch.
 
 ## 10.4 Trade-off & so sánh
@@ -168,8 +185,9 @@ Trục đánh đổi: **khả năng audit và truy vấn quá khứ** với **ch
 ## 10.5 Best practices
 
 - **Chọn ES theo context, dựa trên nhu cầu lịch sử thật** → vì mỗi event lưu trữ là hợp đồng vĩnh viễn với chính tương lai của bạn (chương 13) → không áp dụng khi cả hệ thống là một sổ cái, khi đó ES gần như là mô hình tự nhiên.
-- **Không đưa PII vào event; dùng Forgettable Payloads** → vì xoá khỏi log bất biến rất khó và crypto-shredding chưa được cơ quan quản lý xác nhận → không áp dụng khi luật yêu cầu giữ dữ liệu, lúc đó ghi rõ cơ sở pháp lý.
+- **Không đưa PII vào event; dùng Forgettable Payloads** → vì xoá khỏi log bất biến rất khó, và dữ liệu đã mã hoá vẫn là dữ liệu cá nhân (10.2.6) → không áp dụng khi luật yêu cầu giữ dữ liệu, lúc đó ghi rõ cơ sở pháp lý.
 - **Thiết kế stream ngắn (closing the books) trước khi nghĩ tới snapshot** → vì snapshot là dữ liệu dẫn xuất phải version, còn stream ngắn loại bỏ nhu cầu đó → không áp dụng khi nghiệp vụ không có ranh giới kỳ tự nhiên.
+- **Stream đã đóng phải từ chối mọi event mới** → vì expected version chỉ phát hiện ghi đồng thời, không biết kỳ đã khoá sổ → không áp dụng nếu stream không có event kết thúc.
 - **Dùng unique `(stream_id, stream_version)` cho optimistic concurrency** → vì database đảm bảo nó nguyên tử mà không cần lock tường minh → luôn áp dụng với event store tự làm.
 - **Giải thứ tự toàn cục (xid8 hoặc high water mark) trước khi viết projection đầu tiên** → vì projection đọc theo vị trí sẽ bỏ sót event một cách im lặng → không áp dụng với store chuyên dụng đã giải sẵn.
 
@@ -183,13 +201,62 @@ Trục đánh đổi: **khả năng audit và truy vấn quá khứ** với **ch
 
 **Yêu cầu xoá dữ liệu không thực hiện được.** Triệu chứng: bộ phận pháp lý không thể xác nhận đã xoá dữ liệu của khách. Nguyên nhân gốc: số điện thoại, địa chỉ nằm trong payload event. Phát hiện: quét schema event tìm field PII. Khắc phục: chuyển PII sang kho riêng có thể xoá; với event đã lưu, cần một đợt migration copy-and-transform (chương 13) có tư vấn pháp lý.
 
+### Case production: New York Times để toàn bộ bài báo trong một log {#case-nyt}
+
+**Bối cảnh.** Trước 2017, mỗi hệ thống xuất bản của New York Times có API và schema riêng. Bên đọc phải biết hết các API đó, và rất khó lấy lại nội dung cũ. Họ thay bằng **Monolog**: một topic Kafka giữ mọi nội dung từ năm 1851 và là nguồn sự thật.
+
+**Cách làm.**
+
+| Quyết định | Lý do |
+|---|---|
+| Topic chỉ **một partition**, giữ vĩnh viễn | Ảnh, tác giả phải nằm trước bài viết dẫn tới chúng, nên cần thứ tự toàn cục |
+| Mọi lần ghi đi qua một gateway | Kiểm tra schema trước khi vào log |
+| Thêm một log thứ hai, đã gộp sẵn bài và mọi thứ nó dẫn tới | Elasticsearch không hỗ trợ quan hệ nhiều–nhiều. Log này chỉ cần thứ tự theo từng bài, nên chia được partition và đọc song song |
+
+**Lợi ích.** Đổi analyzer hoặc schema tìm kiếm thì phát lại toàn bộ log vào một index Elasticsearch **mới**, rồi chuyển sang. Trước đó họ sửa ngay trên index đang chạy và thấy hay lỗi. Đây là [rebuild không downtime ở 11.2.3](./11-cqrs-read-models.md).
+
+**Áp vào hệ thống của bạn.**
+
+- Một partition chạy được vì dữ liệu nhỏ: dưới 100 GB, do người viết ra. Đơn hàng hay telemetry thì không; hãy lùi về thứ tự theo aggregate.
+- Tách hai log theo nhu cầu: log chuẩn hoá để giữ sự thật, log gộp sẵn để đọc nhanh.
+- Nếu log là nguồn sự thật thì retention phải là vĩnh viễn, và phải có backup.
+
+**Giới hạn.** Đây là event ở mức "nội dung đã xuất bản, bản mới nhất", không phải domain event của một aggregate; không có expected version. Bài viết lúc hệ thống mới chạy, tác giả tự nhận còn sớm. Tôi chưa tìm thấy bài tổng kết sau đó.
+
+### Case production: một team nhầm event-sourced với event-driven {#case-pryce}
+
+**Bối cảnh.** Nat Pryce kể lại (06/2019) một ứng dụng quy trình nghiệp vụ, quy mô vừa, lưu bằng event sourcing trên PostgreSQL. Team mới với event sourcing nên thiết kế ban đầu là bản lai.
+
+**Bốn lỗi.**
+
+| Lỗi | Hậu quả |
+|---|---|
+| Command handler vừa ghi event vừa cập nhật bảng trạng thái | Hai nguồn sự thật; bảng quan hệ phải migrate liên tục |
+| Event ghi lại lịch sử cũng dùng để kích hoạt việc khác | Phải phân biệt "đọc để phản ứng" với "đọc để biết quá khứ" |
+| Dùng event store làm message bus | Lịch sử nghiệp vụ lẫn event kỹ thuật như "gửi email lỗi IOException" |
+| Truy cập event store qua HTTP | Mất transaction ACID, phải tự viết cơ chế giữ nhất quán |
+
+**Cách xử lý.** Trạng thái được tính từ event. Bảng trạng thái chỉ còn là cache dạng JSONB, lệch phiên bản thì xoá và dựng lại. Command nối thẳng database, dùng transaction serializable. Việc kích hoạt giữa các thành phần quay về REST.
+
+Phần cốt lõi đổi trong khoảng **một giờ** và lên production cuối ngày. Tác giả cho rằng nhờ hai thứ không liên quan tới event sourcing: việc tải entity nằm sau một port (ports and adapters), và test chức năng không nhắc tới HTTP hay database.
+
+**Áp vào hệ thống của bạn.**
+
+- Mở event store, tìm event mà người làm nghiệp vụ không hiểu. Có nghĩa là store đang bị dùng làm bus.
+- Đổi cấu trúc aggregate mà phải viết migration cho bảng trạng thái là dấu hiệu bảng đó chưa phải projection.
+- Che việc đọc và ghi stream sau một interface ngay từ đầu.
+
+**Giới hạn.** Lỗi được phát hiện trước khi ảnh hưởng lịch sử event của hệ thống đang chạy. Nếu phát hiện muộn hơn, event kỹ thuật đã nằm trong log và phải xử lý bằng các kỹ thuật ở [chương 13](./13-event-versioning.md).
+
+Hai góc nhìn khác: [Chris Kiehl tổng kết vì sao event sourcing khó](./15-adoption-antipatterns.md#case-kiehl), và [Stripe dùng log bất biến để đối soát tiền](./14-testing-observability.md#case-stripe).
+
 ## 10.7 Câu hỏi Senior/Architect
 
 1. Event Sourcing và event-driven architecture khác nhau thế nào? Cho ví dụ dùng cái này không có cái kia. — *Ý chính: persistence vs tích hợp; ES trong một context không phát ra ngoài; EDA với state + outbox.*
 2. Expected version trong event store giống và khác `@Version` của JPA ở đâu? — *Ý chính: cùng optimistic concurrency; kiểm tra trên độ dài stream; ranh giới aggregate vẫn là ranh giới concurrency.*
 3. Khi stream dài, bạn chọn snapshot hay closing the books? — *Ý chính: snapshot là dữ liệu dẫn xuất phải version; closing the books sửa mô hình; ranh giới kỳ tự nhiên.*
 4. DCB giải bài toán gì mà aggregate-per-stream không giải được, và cái giá là gì? — *Ý chính: quy tắc vắt nhiều thực thể; append condition theo query; contention với tag rộng; hệ sinh thái non.*
-5. Crypto-shredding có đủ để tuân thủ quyền xoá dữ liệu không? — *Ý chính: chưa có xác nhận của cơ quan quản lý; dữ liệu mã hoá vẫn là dữ liệu cá nhân; Forgettable Payloads; tư vấn pháp lý.*
+5. Crypto-shredding có đủ để tuân thủ quyền xoá dữ liệu không? — *Ý chính: EDPB (bối cảnh blockchain): dữ liệu mã hoá vẫn là dữ liệu cá nhân, nên để ngoài log; Forgettable Payloads; tư vấn pháp lý.*
 6. Vì sao event store là "outbox tự nhiên"? — *Ý chính: một lần ghi duy nhất; subscription theo thứ tự; vẫn at-least-once.*
 7. Bạn thuyết phục một team *không* dùng ES cho mọi service thế nào? — *Ý chính: chi phí versioning vĩnh viễn; GDPR; độ phức tạp đọc; chọn theo context.*
 
@@ -208,3 +275,10 @@ Trục đánh đổi: **khả năng audit và truy vấn quá khứ** với **ch
 - [Verraes, throw away the key] Mathias Verraes, "Eventsourcing Patterns: Crypto-Shredding", 2019. https://verraes.net/2019/05/eventsourcing-patterns-throw-away-the-key/ — truy cập 2026-10-08.
 - [Verraes, forgettable payloads] Mathias Verraes, "Eventsourcing Patterns: Forgettable Payloads", 2019. https://verraes.net/2019/05/eventsourcing-patterns-forgettable-payloads/ — truy cập 2026-10-08.
 - [EDPB 02/2025] EDPB, Guidelines 02/2025 on processing of personal data through blockchain technologies. https://www.edpb.europa.eu/documents/guideline/guidelines-022025-on-processing-of-personal-data-through-blockchain_en — truy cập 2026-10-08.
+
+Thêm khi cập nhật, truy cập ngày 2026-12-29:
+
+- [EDPB 02/2025] EDPB, Guidelines 02/2025, bản cuối v2 ngày 07/07/2026 (đọc toàn văn; mục 4.2 và 5.2 về mã hoá và quyền xoá), cùng URL ở trên.
+- [NYT Monolog] Boerge Svingen, "Publishing with Apache Kafka at The New York Times", Confluent blog, 2017. https://www.confluent.io/blog/publishing-apache-kafka-new-york-times/
+- [Pryce] Nat Pryce, bài về các lỗi khi làm event sourcing, 30/06/2019. http://natpryce.com/articles/000819.html
+- [PostgreSQL isolation] PostgreSQL Documentation, "Transaction Isolation". https://www.postgresql.org/docs/current/transaction-iso.html

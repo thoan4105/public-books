@@ -2,7 +2,7 @@
 title: Aggregate và ranh giới nhất quán
 chapter: 4
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 4. Aggregate và ranh giới nhất quán
@@ -185,6 +185,34 @@ Trục đánh đổi: **tính nhất quán tức thì** (consistency) với **kh
 
 **Transaction "vô tình" sửa nhiều aggregate.** Triệu chứng: deadlock giữa hai luồng không liên quan; thay đổi ở một aggregate xuất hiện mà không có event tương ứng. Nguyên nhân gốc: tham chiếu object qua ORM, dirty checking commit cả object được tải kèm. Phát hiện: log SQL cho thấy `UPDATE` trên bảng không thuộc aggregate của command. Khắc phục: tham chiếu bằng id; kiểm tra kiến trúc bằng test (ArchUnit, jMolecules) rằng aggregate không giữ tham chiếu tới aggregate root khác.
 
+### Case production: Shopify tách tồn kho thành từng đơn vị {#case-shopify}
+
+**Bối cảnh.** Khi khách bấm thanh toán, Shopify giữ chỗ hàng vài phút để hai người không mua cùng một món cuối. Phần giữ chỗ nằm ở Redis, sổ tồn kho nằm ở MySQL.
+
+**Vấn đề.** Thanh toán xong phải trừ sổ ở MySQL và xoá giữ chỗ ở Redis: hai hệ thống, không có transaction chung. Hỏng giữa chừng thì bán quá số hàng, hoặc còn hàng mà báo hết. Đưa hết về MySQL thì vướng cái khác: một dòng `quantity` cho mỗi mặt hàng là hot aggregate, mọi khách tranh cùng một dòng, và những lần thử trước đã thất bại.
+
+**Cách làm.** Đổi mô hình: **mỗi đơn vị hàng là một dòng**. Giữ ba món là lấy ba dòng bất kỳ còn trống bằng `SELECT ... FOR UPDATE SKIP LOCKED`, nên các khách không phải chờ nhau.
+
+| Quyết định | Lý do |
+|---|---|
+| Chỉ giữ tối đa 1.000 dòng mỗi mặt hàng ở mỗi kho, hết thì nạp thêm từ sổ | 50.000 món ở 10 kho sẽ thành 500.000 dòng |
+| Chỉ một transaction được nạp, các transaction khác chờ | Tránh tất cả cùng nạp một lúc |
+| Khoá chính ghép từ các cột dùng để lọc | Giảm từ hai row lock xuống một |
+| `READ COMMITTED` thay cho mặc định `REPEATABLE READ` | Tránh gap lock chặn việc nạp thêm |
+| Mọi luồng khoá các bảng theo cùng thứ tự | Hết deadlock |
+
+**Nút thắt thật nằm chỗ khác.** Query đã nhanh, CPU còn thừa mà thông lượng vẫn không lên. Họ gắn vào mỗi câu SQL một comment ghi tên nghiệp vụ, rồi đo ở proxy xem **ai giữ connection bao lâu**. Thủ phạm là các phần khác của luồng thanh toán. Dọn xong bớt được 50% lượt đọc và 33% transaction trên primary.
+
+**Chuyển đổi.** Ghi song song cả hai hệ thống, Redis vẫn là nguồn sự thật; so kết quả, rồi mới đổi vai, làm dần từng cụm và có công tắc quay lại.
+
+**Áp vào hệ thống của bạn.**
+
+- Invariant "không bán quá N" không bắt buộc một aggregate giữ số đếm. Nếu các đơn vị thay thế được cho nhau, mỗi đơn vị có thể là một ranh giới riêng.
+- Kỹ thuật này không hợp với giới hạn theo tổng tiền, hoặc khi phải chọn đúng một món cụ thể.
+- Đo thời gian giữ connection theo nghiệp vụ, đừng chỉ đo query chậm.
+
+**Giới hạn.** Bài viết không công bố số lượt giữ chỗ mỗi giây. Chi tiết về gap lock là của InnoDB, không áp cho PostgreSQL.
+
 ## 4.7 Câu hỏi Senior/Architect
 
 1. Làm sao bạn quyết định một quy tắc là invariant hay policy? Đưa một ví dụ mà trực giác sai. — *Ý chính: câu hỏi độ trễ và chi phí vi phạm; ví dụ ngưỡng đơn của nhà hàng; hỏi domain expert.*
@@ -202,3 +230,7 @@ Trục đánh đổi: **tính nhất quán tức thì** (consistency) với **kh
 - [Helland 2016] Pat Helland, "Life beyond Distributed Transactions: An Apostate's Opinion", ACM Queue, 2016 (bản gốc CIDR 2007). https://queue.acm.org/detail.cfm?id=3025012 — truy cập 2026-10-08.
 - [AxonIQ 2020] AxonIQ, "Set Based Consistency Validation", 2020. https://www.axoniq.io/blog/2020set-based-consistency-validation — truy cập 2026-10-08.
 - [Dudycz, Uniqueness] Oskar Dudycz, "How to ensure uniqueness in Event Sourcing". https://event-driven.io/en/uniqueness-in-event-sourcing/ — truy cập 2026-10-08.
+
+Thêm khi cập nhật, truy cập ngày 2026-12-29:
+
+- [Shopify] Emilie Noel, "We replaced Redis with MySQL for inventory reservations—and it scaled", Shopify Engineering, 12/05/2026. https://shopify.engineering/scaling-inventory-reservations

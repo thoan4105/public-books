@@ -2,7 +2,7 @@
 title: Ghi chú bảo trì
 chapter: D
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # Phụ lục D. Ghi chú bảo trì
@@ -20,7 +20,8 @@ Phụ lục này trả lời câu hỏi mà mọi người bảo trì sẽ hỏi
 | Config Debezium EventRouter | 7.2.3, 7.3 | Đổi giữa các bản Debezium | Mỗi lần nâng Debezium |
 | OpenTelemetry messaging semantic conventions | 14.2.5 | Vẫn ở trạng thái Development, tên attribute có thể đổi | Khi semconv lên stable |
 | DCB: spec và danh sách store hỗ trợ | 10.2.5, C.2 | Spec cộng đồng, chưa có version | Mỗi 6 tháng |
-| Hướng dẫn pháp lý về xoá dữ liệu (EDPB) | 10.2.6 | Bản chính thức chưa được đối chiếu | Ngay khi có người đọc được văn bản gốc |
+| Hướng dẫn pháp lý về xoá dữ liệu (EDPB) | 10.2.6 | Bản cuối v2 (07/07/2026) nói về blockchain, chưa có hướng dẫn riêng cho event store | Khi EDPB hoặc cơ quan quốc gia ra hướng dẫn mới |
+| Mặc định của Modulith registry (`staleness.*`, `abandon-after-attempts`, gửi lại khi khởi động) | 7.2.4, Lab 7 | Đổi gần như mỗi minor: 2.0, 2.1 và 2.2 đều đổi | Mỗi lần nâng Spring Modulith; chạy lại Lab 7 |
 | Testcontainers 2.x package/artifact | 14.3 | Đổi tên giữa 1.x và 2.x | Khi nâng Testcontainers |
 
 ## D.2 Claim chưa xác minh
@@ -29,12 +30,21 @@ Các claim dưới đây được viết có hedge trong chương; nếu xác mi
 
 | Claim | Chương | Lý do chưa xác minh |
 |---|---|---|
-| Nội dung hướng dẫn EDPB 02/2025 về huỷ khoá / xoá dữ liệu ngoài chuỗi | 10.2.6 | Không đọc được PDF; chỉ có tóm tắt thứ cấp (claim #92) |
 | Tác giả đầu tiên của "closing the books" trong event sourcing | 10.2.2 | Không tìm được nguồn gốc (claim #61) |
 | Nguồn gốc thuật ngữ "event soup" | 15.2.2 | Chỉ thấy blog dùng lỏng (claim #77) |
-| Version EventSourcingDB, license FactCast | C.2 | Không tìm được trang release / repo |
+| Quyết định của SEC về Knight Capital (Release 34-70694) | 13.6 | Trang sec.gov từ chối truy cập; đang dựa vào hai nguồn thứ cấp |
+| Version EventSourcingDB | C.2 | Không tìm được trang release / repo |
 | Version hiện hành của Confluent Schema Registry | C.5 | Không có GitHub release |
 | Thứ tự interceptor publish/transaction của Spring Data | 5.2.5 | Suy từ mã nguồn, không có câu tường minh trong docs (claim #85) |
+
+**Đã sửa ở đợt 12/2026**, ghi lại để người từng đọc bản cũ biết:
+
+| Bản cũ nói | Nay sửa thành | Bằng chứng |
+|---|---|---|
+| Lấy advisory lock theo aggregate sau khi `SKIP LOCKED` là đủ giữ thứ tự (7.2.2) | Vẫn đảo; phải chọn dòng cũ nhất chưa gửi của mỗi aggregate | [Lab 2](./16-lab.md#lab-2) |
+| Transaction dài bất kỳ, kể cả báo cáo, làm outbox `xid8` đứng (7.2.2, 7.4) | Chỉ transaction **đã ghi** | [Lab 1](./16-lab.md#lab-1) |
+| Xoá cả batch deadline rồi xử lý từng cái (9.3) | Xoá và xử lý trong cùng transaction | [Lab 3](./16-lab.md#lab-3) |
+| `MonthClosed` không làm gì khi `apply` (10.3) | Đánh dấu đã đóng và từ chối ghi tiếp | [Lab 4](./16-lab.md#lab-4) |
 
 ## D.3 Chủ đề loại trừ có chủ đích
 

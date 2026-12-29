@@ -2,7 +2,7 @@
 title: Quy trình nghiệp vụ dài — Saga, Process Manager, choreography vs orchestration
 chapter: 9
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 9. Quy trình nghiệp vụ dài — Saga, Process Manager, choreography vs orchestration
@@ -132,7 +132,7 @@ class OrderFulfillment {                                   // một instance cho
 
 Bốn quyết định thiết kế. Thứ nhất, mỗi handler kiểm tra `step` trước khi làm gì: event trùng khi đã qua bước này thì bỏ qua; còn `OrderConfirmedByRestaurant` đến *sau* khi deadline đã kích hoạt bù trừ thì sinh command báo nhà hàng dừng. Kết hợp với pivot được định nghĩa là transaction chấp nhận xác nhận (9.2.2), xác nhận muộn bị từ chối trước khi bếp kịp nấu. Thứ hai, handler *trả về* command chứ không tự gửi; tầng ứng dụng lưu trạng thái và ghi command vào outbox trong cùng transaction ([chương 7](./07-reliable-publishing-outbox.md)), nên trạng thái và command không bao giờ lệch nhau. Thứ ba, deadline được lưu trong database chứ không trong bộ nhớ. Thứ tư, `@Version` đảm bảo khi job deadline và handler xác nhận cùng sửa một instance, một bên nhận xung đột, đọc lại và thấy `step` đã đổi — đây là cơ chế tuần tự hoá race ở 9.6.
 
-Bảng deadline và job quét, dùng `SKIP LOCKED` để nhiều instance quét song song mà không xử lý trùng. Ở 200 đơn/giây, một sự cố phía nhà hàng làm khoảng 200 deadline/giây hết hạn, nên chu kỳ quét, `LIMIT` và số instance phải đủ để theo kịp tốc độ đó:
+Bảng deadline và job quét dùng `SKIP LOCKED` để nhiều instance quét song song mà không xử lý trùng:
 
 ```sql
 CREATE TABLE deadlines (
@@ -143,17 +143,37 @@ CREATE TABLE deadlines (
 );
 CREATE INDEX deadlines_due ON deadlines (due_at);
 
--- Job quét mỗi vài giây: lấy batch, rồi xử lý MỖI deadline trong một transaction riêng
--- (onDeadline + lưu trạng thái + ghi outbox); xung đột version thì đưa deadline trở lại bảng.
+-- Lấy MỘT deadline đến hạn
 DELETE FROM deadlines
  WHERE (process_id, name) IN (
        SELECT process_id, name FROM deadlines
         WHERE due_at <= now()
         ORDER BY due_at
-        LIMIT 100
+        LIMIT 1
         FOR UPDATE SKIP LOCKED)
 RETURNING process_id, name;
 ```
+
+```java
+/** Trả về false khi hết deadline đến hạn. Job gọi lặp tới khi nhận false. */
+@Transactional
+public boolean fireNext() {
+    var due = deadlines.takeOneDue();                    // câu DELETE ở trên
+    if (due.isEmpty()) return false;
+    var process = processes.get(due.get().processId());
+    outbox.addAll(process.onDeadline(due.get().name())); // trạng thái + command + xoá deadline: một commit
+    return true;
+}
+```
+
+Điểm quyết định là việc xoá deadline nằm **cùng transaction** với việc xử lý nó. Process chết ở bất kỳ đâu thì transaction rollback và deadline còn nguyên; xung đột `@Version` cũng vậy, deadline tự được quét lại.
+
+Còn một góc phải lo: deadline mà xử lý **lần nào cũng lỗi** sẽ mãi đứng đầu hàng và chặn mọi deadline sau nó. Khi `fireNext` ném exception, ghi lại ở một transaction khác: tăng bộ đếm lần thử và lùi `due_at` của deadline đó, quá số lần thì chuyển sang bảng lỗi và báo động.
+
+!!! warning "Đừng xoá cả batch rồi mới xử lý"
+    Phiên bản trước của chương này xoá 100 deadline trong một câu lệnh, commit, rồi xử lý từng cái ở transaction riêng. Nếu process chết giữa chừng, các deadline còn lại đã biến mất và đơn treo mãi, đúng lỗi mà bảng deadline sinh ra để tránh. [Lab 3](./16-lab.md#lab-3) dựng lại: 100 đơn, chết sau 30, mất 70.
+
+Ở 200 đơn/giây, một sự cố phía nhà hàng làm khoảng 200 deadline/giây hết hạn. Mỗi deadline một transaction, nên hãy đo thời gian một lượt rồi chọn số worker cho đủ. Cần nhanh hơn thì xử lý vài chục deadline trong **một** transaction; đổi lại, một deadline lỗi làm cả nhóm phải làm lại.
 
 ## 9.4 Trade-off & so sánh
 
@@ -179,13 +199,16 @@ Trục đánh đổi: **coupling giữa participant** với **khả năng quan s
 
 ## 9.6 Lỗi thường gặp trong production
 
-**Đơn treo ở "chờ nhà hàng".** Triệu chứng: số đơn ở trạng thái chờ quá 5 phút tăng dần. Nguyên nhân gốc: deadline dùng timer trong bộ nhớ, mất sau deploy; hoặc job quét deadline chết. Phát hiện: metric đếm instance quá hạn ở mỗi bước (tuổi deadline cũ nhất chưa xử lý). Khắc phục: bảng deadline bền vững; alert theo tuổi deadline quá hạn.
+**Đơn treo ở "chờ nhà hàng".** Triệu chứng: số đơn ở trạng thái chờ quá 5 phút tăng dần. Nguyên nhân gốc: deadline dùng timer trong bộ nhớ, mất sau deploy; hoặc job quét deadline chết; hoặc deadline bị xoá trước khi xử lý xong (9.3). Phát hiện: metric đếm instance quá hạn ở mỗi bước (tuổi deadline cũ nhất chưa xử lý), và số đơn đang chờ mà **không còn** deadline nào: metric tuổi deadline không thấy được trường hợp này. Khắc phục: bảng deadline bền vững; alert theo tuổi deadline quá hạn.
 
 **Hoàn tiền cho đơn đã nấu.** Triệu chứng: nhà hàng nấu xong nhưng khách được hoàn tiền. Nguyên nhân gốc: race giữa deadline và xác nhận — xác nhận đến ngay sau khi deadline kích hoạt bù trừ, và Kitchen vẫn xử lý xác nhận. Phát hiện: đối soát đơn `CANCELLED` có phiếu nấu `COOKING`. Khắc phục: process manager là nguồn sự thật về trạng thái quy trình; xác nhận đến muộn dẫn tới command báo nhà hàng dừng, và Kitchen kiểm tra trạng thái đơn trước khi bắt đầu nấu (semantic lock).
 
 **Bù trừ thất bại vĩnh viễn.** Triệu chứng: `VoidPaymentAuthorization` nằm trong DLQ; tiền khách bị giữ. Nguyên nhân gốc: bù trừ không được thiết kế để retry (gọi API không có idempotency key, hoặc authorization đã hết hạn ở phía cổng thanh toán). Phát hiện: DLQ của luồng bù trừ phải có alert riêng, mức ưu tiên cao. Khắc phục: idempotency key; xử lý "đã hết hạn" như thành công; runbook xử lý tay.
 
 **Không ai trả lời được "đơn này đang ở đâu".** Triệu chứng: chăm sóc khách hàng phải hỏi bốn team. Nguyên nhân gốc: choreography dài, trạng thái quy trình chỉ tồn tại ngầm. Phát hiện: thời gian xử lý ticket hỗ trợ. Khắc phục: process manager, hoặc tối thiểu một read model theo dõi tiến trình dựng từ event của mọi context, theo `correlationId` ([chương 14](./14-testing-observability.md)).
+
+!!! note "Chưa có case công khai"
+    Tôi chưa đọc được bản gốc của một postmortem đủ chi tiết về saga hoặc process manager. Nhiều công ty có bài về workflow engine nhưng thiên về giới thiệu. Phần "Lỗi thường gặp" ở trên suy ra từ cơ chế, riêng lỗi mất deadline có [lab](./16-lab.md#lab-3). Case gần nhất về việc phát hiện "event đáng lẽ phải đến mà không đến" là [Stripe Ledger ở chương 14](./14-testing-observability.md#case-stripe).
 
 ## 9.7 Câu hỏi Senior/Architect
 

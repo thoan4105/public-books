@@ -2,7 +2,7 @@
 title: Kiểm thử và quan sát hệ thống hướng sự kiện
 chapter: 14
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 14. Kiểm thử và quan sát hệ thống hướng sự kiện
@@ -53,7 +53,7 @@ Vì xử lý bất đồng bộ, assertion phải *chờ có giới hạn*: "tro
 
 Metadata `correlationId` và `causationId` định nghĩa ở [chương 5](./05-domain-event-design.md) là xương sống của quan sát. Mỗi message mới được tạo ra khi xử lý một message cũ phải: giữ nguyên `correlationId` của message gốc, và đặt `causationId` bằng `eventId` của message gây ra nó. Khi đó, chỉ với dữ liệu log, bạn dựng được cả cây nhân quả của một đơn hàng qua mọi context.
 
-Trace phân tán chuẩn hoá điều này. W3C Trace Context (Recommendation, 2021) định nghĩa header `traceparent` (version, trace-id, parent-id, flags) và `tracestate` cho dữ liệu riêng của vendor [W3C Trace Context]. Với messaging, trace context đi trong header của message. OpenTelemetry có semantic conventions cho messaging, nhưng tính đến 10/2026 chúng vẫn ở trạng thái **Development**, chưa stable; chúng định nghĩa các loại operation (`create`, `send`, `receive`, `process`, `settle`), attribute như `messaging.system`, `messaging.destination.name`, `messaging.consumer.group.name`, và khuyến nghị dùng **span link** làm cơ chế mặc định để nối producer với consumer [OTel messaging spans]. Span link thay vì quan hệ cha–con có lý do: một consumer xử lý batch nhận message từ nhiều trace khác nhau, và một span không thể có nhiều cha.
+Trace phân tán chuẩn hoá điều này. W3C Trace Context (Recommendation, 2021) định nghĩa header `traceparent` (version, trace-id, parent-id, flags) và `tracestate` cho dữ liệu riêng của vendor [W3C Trace Context]. Với messaging, trace context đi trong header của message. OpenTelemetry có semantic conventions cho messaging, nhưng tính đến 12/2026 chúng vẫn ở trạng thái **Development**, chưa stable; chúng định nghĩa các loại operation (`create`, `send`, `receive`, `process`, `settle`), attribute như `messaging.system`, `messaging.destination.name`, `messaging.consumer.group.name`, và khuyến nghị dùng **span link** làm cơ chế mặc định để nối producer với consumer [OTel messaging spans]. Span link thay vì quan hệ cha–con có lý do: một consumer xử lý batch nhận message từ nhiều trace khác nhau, và một span không thể có nhiều cha.
 
 Spring Kafka hỗ trợ observation qua Micrometer, nhưng **mặc định tắt** — cả ở `KafkaTemplate` (`setObservationEnabled`) lẫn ở listener container (`observationEnabled`); khi bật, trace context được ghi vào header của record [Spring Kafka observation]. Với batch listener, cần thêm cấu hình để có observation cho từng record [Spring Kafka observation]. Mặc định có thể khác giữa các phiên bản Boot; hãy luôn đặt tường minh `observation-enabled: true` như ví dụ ở 14.3 thay vì dựa vào default.
 
@@ -127,10 +127,10 @@ class OrderToKitchenIntegrationTest {
     // org.testcontainers.kafka.KafkaContainer (không phải class cũ thời ZooKeeper).
     // Testcontainers 2.x đổi tên artifact/package của một số module — kiểm tra theo phiên bản bạn dùng.
     @Container @ServiceConnection
-    static KafkaContainer kafka = new KafkaContainer("apache/kafka:4.3.1");
+    static KafkaContainer kafka = new KafkaContainer("apache/kafka:4.4.0");
 
     @Container @ServiceConnection
-    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17");  // org.testcontainers.postgresql (2.x)
+    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:19");  // org.testcontainers.postgresql (2.x)
 
     @Test
     void placed_order_creates_exactly_one_kitchen_ticket_even_if_event_is_redelivered() {
@@ -263,6 +263,32 @@ Trục đánh đổi: **tốc độ và độ ổn định của test** với **
 
 **Không ai biết một consumer tồn tại.** Triệu chứng: deprecate một event, một hệ thống báo cáo ở bộ phận khác ngừng chạy. Nguyên nhân gốc: consumer không được tài liệu hoá. Phát hiện: liệt kê consumer group trên cluster và so với event catalog. Khắc phục: catalog sinh từ cluster thật; yêu cầu đăng ký consumer.
 
+### Case production: Stripe tìm event không bao giờ đến {#case-stripe}
+
+**Bối cảnh.** Tiền ở Stripe đi qua nhiều service và nhiều ngân hàng, mỗi nơi một định dạng và một nhịp, có nơi báo cáo theo tháng. Không hệ thống nào tự chứng minh được là tổng thể đúng.
+
+**Cách làm.** Mọi hệ thống gửi event vào **Ledger**, một log bất biến. Mỗi event chuyển tiền giữa hai tài khoản theo kế toán kép. Tài khoản trung gian phải về 0 khi luồng hoàn tất. Mỗi ngày có 5 tỷ event; 99,99% giá trị tiền được nhận và kiểm chứng trong vòng bốn ngày.
+
+Ba câu hỏi được đo cho mọi luồng:
+
+| Chỉ số | Câu hỏi | Bắt được lỗi gì |
+|---|---|---|
+| Clearing | Tài khoản trung gian đã về 0 chưa? | Thiếu event, trùng event, sai id |
+| Timeliness | Event đến có kịp hạn không? | Pipeline chậm |
+| Completeness | Mỗi id trong database của bên phát có event tương ứng không? | Event chưa bao giờ được phát |
+
+Với completeness, họ còn dự đoán thời điểm dữ liệu phải tới dựa vào lịch sử. Quá giờ mà chưa thấy thì coi là có thể thiếu.
+
+**Vì sao đáng học.** Log, trace và consumer lag chỉ nói về event **đã** tồn tại. Event bị mất trước khi vào Kafka không để lại dấu vết ở đó. Chỉ có phép đối soát với nguồn mới thấy được.
+
+**Áp vào hệ thống của bạn.** Không cần hệ thống cỡ Stripe:
+
+- Mỗi giờ, đếm đơn đã tạo trong database Ordering và số `OrderPlaced` consumer đã nhận, cho khoảng thời gian đã qua đủ lâu. Lệch là có báo động.
+- Mỗi luồng nghiệp vụ, viết ra điều kiện "đã sạch": đơn đã giao thì tiền phải được thu. Đếm số trường hợp chưa sạch quá hạn.
+- Đo theo giá trị tiền, không chỉ theo số event.
+
+**Giới hạn.** Các tỷ lệ là do Stripe tự công bố. Bài mô tả thiết kế, không kể một sự cố cụ thể.
+
 ## 14.7 Câu hỏi Senior/Architect
 
 1. Vì sao test Given–When–Then trên event có tỉ lệ giá trị/chi phí cao nhất? — *Ý chính: kiểm tra quyết định nghiệp vụ; trong bộ nhớ; ánh xạ thẳng từ EventStorming.*
@@ -282,3 +308,7 @@ Trục đánh đổi: **tốc độ và độ ổn định của test** với **
 - [OTel messaging spans] OpenTelemetry, "Semantic conventions for messaging spans". https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/ — truy cập 2026-10-08.
 - [Spring Kafka observation] Spring for Apache Kafka Reference, "Monitoring / Micrometer Observation". https://docs.spring.io/spring-kafka/reference/kafka/micrometer.html — truy cập 2026-10-08.
 - [EventCatalog] EventCatalog. https://github.com/event-catalog/eventcatalog — truy cập 2026-10-08.
+
+Thêm khi cập nhật, truy cập ngày 2026-12-29:
+
+- [Stripe Ledger] Ilya Ganelin, "Ledger: Stripe’s system for tracking and validating money movement", 16/02/2024. https://stripe.dev/blog/ledger-stripe-system-for-tracking-and-validating-money-movement

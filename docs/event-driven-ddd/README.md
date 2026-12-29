@@ -1,6 +1,6 @@
 # Event-Driven DDD — Thiết kế hướng sự kiện từ mô hình đến production
 
-Bộ tài liệu đi từ cách *mô hình hoá* nghiệp vụ quanh domain event (bounded context, EventStorming, aggregate) tới cách *vận hành* mô hình đó trên hệ phân tán (outbox, idempotency, ordering, saga, Event Sourcing, CQRS, versioning, observability). Viết cho backend engineer 3–5 năm kinh nghiệm, đã biết DDD tactical cơ bản và đã dùng message broker. Ví dụ code bằng Java + Spring Boot + Kafka + PostgreSQL, xoay quanh case study nền tảng giao đồ ăn hư cấu *Ăn Liền*. Đọc hết khoảng 4–5 giờ; bắt đầu từ [Tổng quan](./00-overview.md).
+Bộ tài liệu đi từ cách *mô hình hoá* nghiệp vụ quanh domain event (bounded context, EventStorming, aggregate) tới cách *vận hành* mô hình đó trên hệ phân tán (outbox, idempotency, ordering, saga, Event Sourcing, CQRS, versioning, observability). Viết cho backend engineer 3–5 năm kinh nghiệm, đã biết DDD tactical cơ bản và đã dùng message broker. Ví dụ code bằng Java + Spring Boot + Kafka + PostgreSQL, xoay quanh case study nền tảng giao đồ ăn hư cấu *Ăn Liền*, cộng tám case từ hệ thống thật (Shopify, Zapier, Stripe, New York Times, PostNL, Knight Capital...). Đọc hết khoảng 4–5 giờ; bắt đầu từ [Tổng quan](./00-overview.md).
 
 ## Mục lục
 
@@ -22,9 +22,11 @@ Bộ tài liệu đi từ cách *mô hình hoá* nghiệp vụ quanh domain even
 | 13 | [Versioning và tiến hoá schema sự kiện](./13-event-versioning.md) | Compatibility mode và thứ tự deploy, upcasting, thay đổi ngữ nghĩa | final |
 | 14 | [Kiểm thử và quan sát hệ thống hướng sự kiện](./14-testing-observability.md) | Given–When–Then, contract test, tracing xuyên async, metric nghiệp vụ | final |
 | 15 | [Áp dụng vào hệ thống thật — lộ trình, anti-pattern và khung quyết định](./15-adoption-antipatterns.md) | Lộ trình từ monolith, anti-pattern xuyên chương, khung quyết định | final |
+| 16 | [Lab — tự gây lỗi với outbox, saga và event store](./16-lab.md) | Tám thí nghiệm chạy bằng JDK và Maven, không cần Docker | final |
 
 ## Đường đọc
-- **Học từ đầu**: 0 → 1 → 2 → … → 15
+- **Học từ đầu**: 0 → 1 → 2 → … → 15, làm [lab](./16-lab.md) xen giữa
+- **Chỉ đọc case thật**: bảng case ở [0.3](./00-overview.md#case-production-trong-bộ-này)
 - **Đang thiết kế service mới**: 1 → 2 → 4 → 5 → 6 → 7 → 8
 - **Đang có sự cố production** (mất event, trùng, sai thứ tự, quy trình treo): 7 → 8 → 9 → 14, hoặc tra theo triệu chứng ở [0.3](./00-overview.md#03-đường-đọc-đề-xuất)
 - **Cân nhắc Event Sourcing / CQRS**: 1 → 4 → 10 → 11 → 13
@@ -37,5 +39,5 @@ Bộ tài liệu đi từ cách *mô hình hoá* nghiệp vụ quanh domain even
 - [D. Ghi chú bảo trì](./appendix-d-maintenance.md)
 
 ---
-**Phiên bản**: 1.0 · **Cập nhật**: 2026-10-09
-**Áp dụng cho**: Java 17+ (ví dụ trên Java 25), Spring Boot 4.1, Spring Modulith 2.1, Kafka 4.x (4.3 tại thời điểm viết), PostgreSQL 13+, Debezium 3.x, Flink 2.x. Phần lớn nội dung ở cấp pattern và không phụ thuộc version.
+**Phiên bản**: 1.1 · **Cập nhật**: 2026-12-29
+**Áp dụng cho**: Java 17+ (ví dụ trên Java 25), Spring Boot 4.2, Spring Modulith 2.2, Kafka 4.x (4.4 tại thời điểm viết), PostgreSQL 13+, Debezium 3.x, Flink 2.x. Phần lớn nội dung ở cấp pattern và không phụ thuộc version.

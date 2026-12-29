@@ -2,7 +2,7 @@
 title: Thiết kế Domain Event — tên, độ hạt, payload và thời điểm dispatch
 chapter: 5
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 5. Thiết kế Domain Event — tên, độ hạt, payload và thời điểm dispatch
@@ -68,13 +68,13 @@ Spring publish domain event qua `ApplicationEventPublisher` trong lúc gọi rep
 `@TransactionalEventListener` giải quyết điều này bằng cách hoãn handler tới một phase của transaction: `BEFORE_COMMIT`, `AFTER_COMMIT` (mặc định), `AFTER_ROLLBACK`, `AFTER_COMPLETION` [Spring TEL]. Hai chi tiết quyết định tính đúng đắn:
 
 1. **`fallbackExecution` mặc định là `false`**: nếu event được publish khi không có transaction nào đang chạy, listener *không chạy* và event bị bỏ [Spring TEL]. Trường hợp này xảy ra khi bạn gọi `ApplicationEventPublisher.publishEvent` trực tiếp từ code không có transaction. Với event publish qua `save()` của Spring Data thì khác: phần publish chạy bên trong transaction của chính repository method, nên listener vẫn chạy — nhưng sau commit của *riêng* lời gọi `save()` đó, không phải sau commit của cả use case [Spring Data source]. Nếu use case gọi hai `save()` mà thiếu `@Transactional` bao ngoài, listener của lần đầu có thể chạy trước khi lần thứ hai thất bại.
-2. **Ở các phase sau commit, transaction đã kết thúc nhưng resource của nó có thể vẫn gắn với thread**, nên code truy cập dữ liệu trong listener vẫn tham gia vào transaction đã xong và thay đổi của nó *không được commit* [Spring TEL]. Muốn ghi trong listener, bạn phải mở transaction mới (`Propagation.REQUIRES_NEW`). Spring Modulith — bộ thư viện cho modular monolith trên Spring Boot — đóng gói đúng tổ hợp này thành `@ApplicationModuleListener` = `@Async` + `@Transactional(REQUIRES_NEW)` + `@TransactionalEventListener` [Spring Modulith].
+2. **Ở các phase sau commit, transaction đã kết thúc nhưng resource của nó có thể vẫn gắn với thread**, nên code truy cập dữ liệu trong listener vẫn tham gia vào transaction đã xong và thay đổi của nó *không được commit* [Spring TEL]. Muốn ghi trong listener, bạn phải mở transaction mới (`Propagation.REQUIRES_NEW`). Spring Modulith — bộ thư viện cho modular monolith trên Spring Boot — đóng gói đúng tổ hợp này thành `@ApplicationModuleListener` = `@Async` + `@Transactional(REQUIRES_NEW)` + `@TransactionalEventListener` [Spring Modulith]. Tiện, nhưng chưa đủ tin cậy: process chết giữa listener thì event không tự chạy lại ở cấu hình mặc định ([7.2.4](./07-reliable-publishing-outbox.md), [Lab 7](./16-lab.md#lab-7)).
 
 Có một khoảng trống còn lại mà không annotation nào lấp được: nếu process chết *giữa* commit và lúc listener `AFTER_COMMIT` chạy xong, event mất. In-process dispatch không có độ bền. Lấp khoảng trống đó — bằng cách ghi event vào database cùng transaction — là nội dung của [chương 7](./07-reliable-publishing-outbox.md).
 
 ## 5.3 Ví dụ thực tế
 
-Bối cảnh: Ordering context của *Ăn Liền*, Spring Boot 4.1 [Spring Boot 4.0], Java 25. Event hierarchy dùng sealed interface để compiler biết tập con đã đóng; từ Java 21, `switch` theo pattern trên `OrderEvent` báo lỗi biên dịch nếu thiếu nhánh.
+Bối cảnh: Ordering context của *Ăn Liền*, Spring Boot 4.2 [Spring Boot 4.0], Java 25. Event hierarchy dùng sealed interface để compiler biết tập con đã đóng; từ Java 21, `switch` theo pattern trên `OrderEvent` báo lỗi biên dịch nếu thiếu nhánh.
 
 ```java
 // Metadata tách khỏi payload, dùng chung cho mọi event của context.
@@ -193,6 +193,9 @@ Hai bảng: một cho hình dạng event, một cho thời điểm dispatch. Tr�
 **Email "đặt thành công" cho đơn không tồn tại.** Triệu chứng: khách nhận thông báo nhưng không thấy đơn. Nguyên nhân gốc: `@EventListener` đồng bộ gửi email trước khi transaction commit, rồi transaction rollback. Phát hiện: đối soát log gửi email với bảng đơn. Khắc phục: chuyển side effect ra ngoài sang phase sau commit.
 
 **Consumer suy diễn sai từ `OrderUpdated`.** Triệu chứng: phạt nhà hàng cho những đơn mà chính khách huỷ. Nguyên nhân gốc: CRUD event không phân biệt người huỷ, consumer đoán từ trạng thái. Phát hiện: đối soát khiếu nại. Khắc phục: tách event theo quyết định, deprecate event cũ theo quy trình ở chương 13.
+
+!!! note "Case production liên quan"
+    Tôi chưa tìm được case công khai riêng về đặt tên hay độ hạt của event. Hai bài liên quan: event kỹ thuật lẫn vào lịch sử nghiệp vụ ở [case của Nat Pryce](./10-event-sourcing.md#case-pryce), và log quá chi tiết nên không ai dùng ở [bài của Chris Kiehl](./15-adoption-antipatterns.md#case-kiehl).
 
 ## 5.7 Câu hỏi Senior/Architect
 

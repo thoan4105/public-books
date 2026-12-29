@@ -2,7 +2,7 @@
 title: Khám phá domain bằng EventStorming và Event Modeling
 chapter: 3
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 3. Khám phá domain bằng EventStorming và Event Modeling
@@ -47,7 +47,7 @@ Trình tự tối thiểu để tự chạy một phiên Big Picture: (1) mời 
 
 Cơ chế cho phép EventStorming tìm ranh giới là **ngôn ngữ thay đổi dọc theo timeline**. Khi những người khác nhau dán event vào cùng một bức tường, những chỗ cùng một từ được dùng với nghĩa khác nhau, hoặc chỗ nhóm người "sở hữu" các sticky note thay đổi, là ứng viên ranh giới.
 
-Ba tín hiệu cụ thể:
+Bốn tín hiệu cụ thể:
 
 1. **Pivotal event**: event đánh dấu chuyển pha lớn, sau nó các câu hỏi và người quan tâm thay đổi. Ở *Ăn Liền*, `OrderPlaced` và `OrderPickedUp` là pivotal: trước `OrderPlaced` là thế giới chọn món và giá; giữa hai event là thế giới bếp; sau `OrderPickedUp` là thế giới giao hàng. Lưu ý pivotal event đánh dấu chuyển *pha* của quy trình, không phải chỗ một context bắt đầu nghe event: Dispatch bắt đầu tìm tài xế từ trước `OrderPickedUp`.
 2. **Swimlane theo người/bộ phận**: khi bức tường tự chia thành làn theo bộ phận, các làn thường trùng với bounded context, vì mỗi bộ phận dùng và bảo vệ ngôn ngữ riêng (Conway, [chương 2](./02-bounded-context-and-events.md)). Ngoại lệ: một bộ phận vận hành nhiều quy trình khác ngôn ngữ (chăm sóc khách hàng vừa xử lý hoàn tiền vừa xử lý khiếu nại) thì một làn có thể chứa hai context.
@@ -141,6 +141,9 @@ Các lỗi của chương này xuất hiện muộn — khi hệ thống đã ch
 **Ranh giới context vẽ sai, mọi tính năng chạm ba service.** Triệu chứng: gần như mọi user story cần thay đổi đồng bộ ở nhiều service. Nguyên nhân gốc: ranh giới đặt theo danh từ (Order service, Customer service) thay vì theo pivotal event và ngôn ngữ. Phát hiện: tỉ lệ pull request chạm nhiều repository; số event mà một service vừa phát vừa phải nghe lại để tự hoàn thành việc của mình. Khắc phục: Big Picture lại với timeline thật, tìm pivotal event, gộp hoặc cắt lại context.
 
 **Deadline nghiệp vụ không ai cài.** Triệu chứng: đơn treo vì nhà hàng không trả lời, không có gì tự huỷ. Nguyên nhân gốc: hotspot về thời gian được ghi nhưng không trở thành yêu cầu. Phát hiện: rà các hotspot còn mở của phiên gần nhất; metric đơn quá hạn ở một trạng thái. Khắc phục: mô hình hoá deadline thành process manager có timeout ([chương 9](./09-saga-process-manager.md)).
+
+!!! note "Chưa có case công khai"
+    Bài công khai về EventStorming chủ yếu do người hướng dẫn workshop viết, không kèm kết quả đo được. Tôi không dùng chúng làm case.
 
 ## 3.7 Câu hỏi Senior/Architect
 

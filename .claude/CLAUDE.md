@@ -2,7 +2,7 @@
 
 Site MkDocs Material, 9 bộ tài liệu backend tiếng Việt, ví dụ Java/Spring. Repo **public**: `thoan4105/public-books`. Push lên `main` là chạy workflow deploy GitHub Pages.
 
-**Việc đang làm:** nâng cấp tài liệu bằng case production thật. Khuôn mẫu đã duyệt; bộ Kafka (đợt 1), Database (đợt 2), Distributed Systems và Redis (đợt 3), Base OS (đợt 4), RabbitMQ (đợt 5) đã viết xong, tiếp theo là Event-Driven DDD. Trạng thái mới nhất nằm ở [context/trang-thai.md](../context/trang-thai.md).
+**Việc đang làm:** nâng cấp tài liệu bằng case production thật. Khuôn mẫu đã duyệt; bộ Kafka (đợt 1), Database (đợt 2), Distributed Systems và Redis (đợt 3), Base OS (đợt 4), RabbitMQ và Event-Driven DDD (đợt 5) đã viết xong, tiếp theo là Clean Architecture. Trạng thái mới nhất nằm ở [context/trang-thai.md](../context/trang-thai.md).
 
 ## Đọc gì trước
 

@@ -265,6 +265,7 @@ nav:
       - "13. Versioning và tiến hoá schema sự kiện": event-driven-ddd/13-event-versioning.md
       - "14. Kiểm thử và quan sát hệ thống hướng sự kiện": event-driven-ddd/14-testing-observability.md
       - "15. Áp dụng vào hệ thống thật": event-driven-ddd/15-adoption-antipatterns.md
+      - "16. Lab": event-driven-ddd/16-lab.md
       - "Phụ lục":
         - "A. Thuật ngữ": event-driven-ddd/appendix-a-glossary.md
         - "B. Nguồn tham khảo": event-driven-ddd/appendix-b-references.md

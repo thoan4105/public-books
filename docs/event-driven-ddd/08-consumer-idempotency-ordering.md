@@ -2,7 +2,7 @@
 title: Phía consumer — idempotency, ordering, retry và DLQ
 chapter: 8
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 8. Phía consumer — idempotency, ordering, retry và DLQ
@@ -16,6 +16,9 @@ updated: 2026-10-09
 > - Làm sao để xử lý cùng một event hai lần cho cùng kết quả?
 > - Thứ tự được đảm bảo ở đâu, mất ở đâu, và khi nào sai thứ tự là vô hại?
 > - Retry, DLQ và poison message nên thiết kế ra sao để không đổi lỗi này lấy lỗi khác?
+
+!!! info "Phiên bản"
+    Đối chiếu ngày 2026-12-29 với Kafka 4.4 và Spring Kafka 4.2.1. Cấu hình consumer, retry topic và rebalance chi tiết hơn nằm ở [bộ Kafka](../kafka/README.md); chương này chỉ giữ phần liên quan tới domain event.
 
 ## 8.1 Khái niệm & bài toán gốc
 
@@ -71,7 +74,7 @@ Sau khi hết lượt retry, message vào [dead letter queue](./appendix-a-gloss
 
 ### 8.2.6 Competing consumers, share groups và lag
 
-Trong consumer group cổ điển của Kafka, mỗi partition được giao cho đúng một consumer, nên mức song song tối đa bằng số partition. Kafka 4.0 đưa giao thức rebalance thế hệ mới (KIP-848) lên GA, nhưng client phải opt-in bằng `group.protocol=consumer`; mặc định vẫn là `classic` [Kafka 4.0 release; Kafka consumer configs]. Với consumer domain event, điểm cần nhớ không đổi dù dùng giao thức nào: rebalance vẫn có thể giao partition cho consumer khác trước khi offset được commit, nên idempotency vẫn bắt buộc.
+Trong consumer group cổ điển của Kafka, mỗi partition được giao cho đúng một consumer, nên mức song song tối đa bằng số partition. Kafka 4.0 đưa giao thức rebalance thế hệ mới (KIP-848) lên GA, nhưng client phải opt-in bằng `group.protocol=consumer`; mặc định vẫn là `classic`, kể cả ở 4.4 [Kafka 4.0 release; Kafka consumer configs; Kafka 4.4 consumer configs]. Với consumer domain event, điểm cần nhớ không đổi dù dùng giao thức nào: rebalance vẫn có thể giao partition cho consumer khác trước khi offset được commit, nên idempotency vẫn bắt buộc.
 
 Share groups (KIP-932, "queues for Kafka") cho phép nhiều consumer cùng xử lý một partition với ack theo từng record. Tính năng này early access ở 4.0, preview ở 4.1 và được tuyên bố production-ready ở 4.2 [Kafka 4.2 release]. Đánh đổi là thứ tự: record trong một batch được giao theo thứ tự offset tăng dần, nhưng giữa các batch không có đảm bảo [KIP-932]. Share groups vì thế hợp cho việc kiểu job queue (gửi email, resize ảnh), không hợp cho domain event cần thứ tự theo aggregate.
 
@@ -195,6 +198,9 @@ Vì sao cần cả inbox lẫn version check: version check chỉ chặn event c
 
 **Scale thêm pod nhưng throughput không tăng.** Triệu chứng: KEDA tăng replica, lag không giảm. Nguyên nhân gốc: số replica vượt số partition, consumer thừa không được giao partition. Phát hiện: số consumer có partition được giao so với tổng số replica. Khắc phục: tăng partition có kế hoạch (chấp nhận ảnh hưởng thứ tự) hoặc tối ưu xử lý trên mỗi consumer.
 
+!!! note "Chưa có case công khai"
+    Tôi chưa tìm được postmortem công khai đủ chi tiết về consumer xử lý trùng domain event. Thay vào đó, [Lab 6](./16-lab.md#lab-6) dựng lại hai lỗi hay gặp nhất: kiểm tra rồi mới ghi, và commit bảng inbox tách khỏi việc thật. Lỗi thứ hai tệ hơn vì nó làm **mất** việc chứ không làm trùng.
+
 ## 8.7 Câu hỏi Senior/Architect
 
 1. Liệt kê các lý do consumer nhận trùng dù producer dùng idempotent producer. — *Ý chính: relay outbox gửi lại; chết trước commit offset; rebalance; replay chủ động.*
@@ -217,3 +223,7 @@ Vì sao cần cả inbox lẫn version check: version check chỉ chặn event c
 - [KEDA Kafka scaler] KEDA, "Apache Kafka scaler". https://keda.sh/docs/latest/scalers/apache-kafka/ — truy cập 2026-10-08.
 - [RabbitMQ consumers] RabbitMQ, "Consumers" (Single Active Consumer). https://www.rabbitmq.com/docs/consumers — truy cập 2026-10-08.
 - [RabbitMQ consistent hash] RabbitMQ Consistent Hash Exchange plugin README. https://github.com/rabbitmq/rabbitmq-server/blob/main/deps/rabbitmq_consistent_hash_exchange/README.md — truy cập 2026-10-08.
+
+Thêm khi cập nhật, truy cập ngày 2026-12-29:
+
+- [Kafka 4.4 consumer configs] Apache Kafka 4.4, Consumer Configs. https://kafka.apache.org/44/configuration/consumer-configs/

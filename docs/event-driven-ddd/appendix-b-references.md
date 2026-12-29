@@ -2,7 +2,7 @@
 title: Nguồn tham khảo
 chapter: B
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # Phụ lục B. Nguồn tham khảo
@@ -138,3 +138,20 @@ Gom từ mục "Nguồn tham khảo" của các chương — chỉ nguồn thự
 - Spring Data Commons, `EventPublishingRepositoryProxyPostProcessor` (mã nguồn; publish sau `proceed()` của repository method, bên trong transaction interceptor). https://github.com/spring-projects/spring-data-commons — *ch 5*
 - Temporal (MIT). https://github.com/temporalio/temporal — *ch 9, phụ lục C*
 - Temporal Java SDK (Apache-2.0). https://github.com/temporalio/sdk-java — *ch 9*
+
+## Thêm ở đợt cập nhật 12/2026
+
+Truy cập ngày 2026-12-29.
+
+- Emilie Noel, "We replaced Redis with MySQL for inventory reservations—and it scaled", Shopify Engineering, 12/05/2026. https://shopify.engineering/scaling-inventory-reservations — *ch 4*
+- Sugat Mahanti, Zapier, bài về vận hành outbox ở quy mô lớn, 30/03/2026. https://zapier.com/blog/lessons-from-using-outbox-pattern-at-scale — *ch 7*
+- Apache Kafka 4.4, Producer Configs. https://kafka.apache.org/44/configuration/producer-configs/ — *ch 7*
+- Apache Kafka 4.4, Consumer Configs. https://kafka.apache.org/44/configuration/consumer-configs/ — *ch 8*
+- Boerge Svingen, "Publishing with Apache Kafka at The New York Times", Confluent blog, 2017. https://www.confluent.io/blog/publishing-apache-kafka-new-york-times/ — *ch 10*
+- Nat Pryce, bài về các lỗi khi làm event sourcing, 30/06/2019. http://natpryce.com/articles/000819.html — *ch 10*
+- PostgreSQL Documentation, "Transaction Isolation". https://www.postgresql.org/docs/current/transaction-iso.html — *ch 10*
+- "How PostNL processes billions of IoT events with Amazon Managed Service for Apache Flink", AWS Big Data Blog, 15/07/2024. https://aws.amazon.com/blogs/big-data/how-postnl-processes-billions-of-iot-events-with-amazon-managed-service-for-apache-flink — *ch 12*
+- Jayanth R. Varma, "SEC order explains Knight Capital systems failure", 2013 (nguồn thứ cấp, trích quyết định của SEC). https://www.jrvarma.in/blog/Y2013/Knight-Capital.html — *ch 13*
+- Doug Seven, "Knightmare: A DevOps Cautionary Tale", 2014 (nguồn thứ cấp). https://dougseven.com/2014/04/17/knightmare-a-devops-cautionary-tale/ — *ch 13*
+- Ilya Ganelin, "Ledger: Stripe’s system for tracking and validating money movement", 16/02/2024. https://stripe.dev/blog/ledger-stripe-system-for-tracking-and-validating-money-movement — *ch 14*
+- Chris Kiehl, "Event Sourcing is Hard", 03/02/2019. https://chriskiehl.com/article/event-sourcing-is-hard — *ch 15*

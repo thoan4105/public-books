@@ -36,6 +36,9 @@ Tài liệu phải vừa cung cấp kiến thức, vừa có ví dụ và đối
 - Base OS: lab chỉ dùng JDK trên Windows vì Docker tắt. Chưa có lab cgroup thật, accept queue, THP trên Linux; bảng 38 đề ở `07` vẫn là đề bài.
 - RabbitMQ: lab chạy trên bản cài Windows của 4.4.2 (Erlang 28.5), chưa chạy qua `docker-compose.yml`. Mẫu bảng job PostgreSQL và đặt replica theo vùng (4.4) chưa chạy thử, bài ghi rõ.
 - RabbitMQ, chưa có case công khai đủ tốt: 06, 07, 08, 11, 12, 13, 14. Bài DoorDash chặn đọc tự động nên không kể (10).
+- Event-Driven DDD, chưa có case công khai đủ tốt: 03, 08, 09; các chương 01, 02, 05, 06, 11 dẫn sang case ở chương khác. Netflix, DoorDash, Wix chặn đọc tự động nên không kể.
+- Event-Driven DDD: case Knight Capital (13) dựa trên hai nguồn thứ cấp vì sec.gov trả 403. Cần đọc bản gốc Release 34-70694 nếu có cách hợp lệ.
+- Event-Driven DDD: lab không có Kafka và Debezium; chỉ chạy trên Windows. Cấu hình `staleness.*` và chế độ `outbox` của Modulith chưa chạy thử.
 
 ## Tiến độ theo đợt
 
@@ -47,4 +50,5 @@ Tài liệu phải vừa cung cấp kiến thức, vừa có ví dụ và đối
 | 3 | Distributed Systems (13 bài + `14-lab.md`, `labs/distributed`) và Redis theo 8.10.3 (17 bài + `18-lab.md`, `labs/redis`); viết lại `redis/15` | Đã viết xong 2026-12-29, đã push 2026-12-29 |
 | 4 | Base OS: sửa 7 bài, thêm case (Indeed, Twitter, GitHub, Cloudflare), pinning/JEP 491, `08-lab-chay-duoc.md`, `labs/base-os` (6 lab) | Đã push 2026-12-29 |
 | 5a | RabbitMQ theo 4.4.2: sửa 15 chương + 4 phụ lục, case CircleCI (05), Prequel (15), benchmark ổ đĩa (03), PostgreSQL làm queue (15), `16-lab.md`, `labs/rabbitmq` (7 lab) | Xong 2026-12-29 |
-| 5b–6 | Event-Driven DDD, Clean Architecture, Design Patterns; rồi trang tra cứu theo sự cố | Chưa bắt đầu; tiếp theo là Event-Driven DDD |
+| 5b | Event-Driven DDD: sửa 4 lỗi thiết kế (relay song song, `xid8`, deadline, closing the books), cập nhật Modulith 2.2 và Kafka 4.4, 8 case (04, 07, 10, 12–15), `16-lab.md`, `labs/event-driven-ddd` (8 lab) | Đã push 2026-12-29 |
+| 5c–6 | Clean Architecture, Design Patterns; rồi trang tra cứu theo sự cố | Chưa bắt đầu; tiếp theo là Clean Architecture |

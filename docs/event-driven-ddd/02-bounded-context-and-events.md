@@ -2,7 +2,7 @@
 title: Bounded Context, Context Map và sự kiện ở biên
 chapter: 2
 status: final
-updated: 2026-10-09
+updated: 2026-12-29
 ---
 
 # 2. Bounded Context, Context Map và sự kiện ở biên
@@ -142,6 +142,9 @@ Trục đánh đổi chính khi chọn quan hệ ở biên là **chi phí dịch
 **Một "context" có hai ngôn ngữ.** Triệu chứng: cùng một service có hai field `status` và `kitchenStatus`, các event có tiền tố khác nhau, hai nhóm dev cãi nhau về nghĩa của "confirmed". Nguyên nhân gốc: ranh giới vẽ theo service chứ không theo ngôn ngữ. Phát hiện: trong EventStorming (chương 3), cùng một sticky note có hai nghĩa tuỳ người đọc. Khắc phục: tách context; nếu chưa tách được service thì tách module trước.
 
 **ACL phình thành "context thứ ba".** Triệu chứng: lớp dịch có business rule riêng, state riêng, và trở thành nơi ai cũng sợ sửa. Nguyên nhân gốc: dồn logic nghiệp vụ của downstream vào lớp dịch thay vì vào model. Phát hiện: lớp ACL có repository hoặc gọi ra ngoài. Khắc phục: giữ ACL thuần dịch nghĩa (stateless khi có thể); logic nghiệp vụ trả về model của context.
+
+!!! note "Case production liên quan"
+    Tôi chưa tìm được postmortem công khai chỉ riêng về ranh giới context. Gần nhất là [bài của Chris Kiehl](./15-adoption-antipatterns.md#case-kiehl): các service đọc thẳng event thô của nhau, tức là không có Published Language, nên vừa dính chặt vừa khó hiểu.
 
 ## 2.7 Câu hỏi Senior/Architect
 

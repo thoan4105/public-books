@@ -38,7 +38,7 @@ Kịch bản 4 tinh vi hơn: `send()` là async và đưa record vào buffer nga
 
 | Vấn đề của 2PC | Chi tiết |
 |---|---|
-| Kafka **không hỗ trợ XA** | Kafka transaction không phải XA resource. KIP-939 đang bàn cách cho Kafka tham gia 2PC |
+| Kafka **không hỗ trợ XA** | Kafka transaction không phải XA resource. KIP-939 cho producer tham gia 2PC do bên ngoài điều phối; từ 4.1 có `transaction.two.phase.commit.enable`, mặc định tắt |
 | Coordinator là SPOF | Coordinator chết ⇒ resource bị khoá |
 | Blocking protocol | Participant phải giữ lock tới khi có quyết định |
 | Throughput sụp | Nhiều round-trip, lock giữ lâu |
